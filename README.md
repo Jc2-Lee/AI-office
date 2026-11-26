@@ -214,12 +214,13 @@ API 키는 브라우저에 두지 않고 Cloudflare Worker 안에만 저장합�
 - 두 키가 모두 없거나 비어 있으면 502와 함께 어떤 환경변수가 빠졌는지 알려 줍니다.
 
 ### 검증 (2026-11-26)
-`bash tests/run_verify_worker.sh` 결과 — Worker 로직 **49항목 전부 통과**, UI 콘솔 에러 0건.
+`bash tests/run_verify_worker.sh` 결과 — Worker 로직 **51항목 전부 통과**, UI 콘솔 에러 0건.
 
 - CORS: `https://jc2-lee.github.io`·`localhost`(포트 무관) 허용, 다른 출처 403 / OPTIONS 204
 - `OFFICE_SECRET` 없음·틀림 401, 맞음 200 (`/health` 포함)
 - GPT·Claude 요청 헤더·본문(system·맥락·max tokens)과 응답 파싱, 모델 기본값
 - `both` 부분 실패(200 + errors), 키 없음(502), 빈 본문·깨진 JSON·잘못된 경로·메서드
+- 모델이 지원하지 않는 파라미터를 거부하면 토큰 한도 없이 자동 재시도
 - 맥락 12건 제한·최근 메시지 유지, 4000자 제한, Origin 없는 호출
 - 실시간 저장 경로: 가짜 Firestore로 `rooms/command/messages` + `senderId: gpt` 기록 확인(실제 DB 쓰기 없음)
 - UI: 설정 저장 → 연결 테스트 → `@GPT` 0.7초 응답 → `@Claude` → 둘 다 → 자동응답 ON/OFF → 다크모드 → 방 전환 → 틀린 Secret 401 → 죽은 주소 실패 후에도 앱 정상

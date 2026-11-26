@@ -174,25 +174,35 @@ function timeoutSignal(ms) {
 async function askGpt(env, prompt, roomName) {
   const model = env.OPENAI_MODEL || DEFAULT_MODELS.gpt;
   const started = Date.now();
+  const base = {
+    model,
+    messages: [
+      { role: "system", content: systemPrompt("gpt", roomName) },
+      { role: "user", content: prompt }
+    ]
+  };
   const t = timeoutSignal(LIMITS.timeoutMs);
+  const send = (body) => fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    signal: t.signal,
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${env.OPENAI_API_KEY}`
+    },
+    body: JSON.stringify(body)
+  });
   try {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      signal: t.signal,
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${env.OPENAI_API_KEY}`
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: "system", content: systemPrompt("gpt", roomName) },
-          { role: "user", content: prompt }
-        ],
-        max_completion_tokens: 900
-      })
-    });
-    if (!res.ok) throw new Error(await upstreamError(res));
+    let res = await send(Object.assign({ max_completion_tokens: 900 }, base));
+    if (!res.ok) {
+      const detail = await upstreamError(res);
+      // 모델·API 버전에 따라 지원하지 않는 파라미터가 있으면 한도 없이 한 번 더 시도
+      if (/unsupported|unrecognized|not supported|unknown parameter/i.test(detail)) {
+        res = await send(base);
+        if (!res.ok) throw new Error(await upstreamError(res));
+      } else {
+        throw new Error(detail);
+      }
+    }
     const data = await res.json();
     const choice = (data.choices && data.choices[0]) || {};
     const text = tidyReply((choice.message && choice.message.content) || "");
