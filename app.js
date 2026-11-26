@@ -1,0 +1,1317 @@
+/* ─────────────────────────────────────────────────────────
+   디지털노마드 AI 오피스 · app
+   · 로컬 모드(localStorage) ↔ Firebase Firestore 실시간 모드
+   · 모든 뷰는 이 파일에서 렌더링합니다.
+   ───────────────────────────────────────────────────────── */
+const DATA = window.AI_OFFICE_DATA;
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+const KEYS = {
+  theme: "aiOffice.theme",
+  messages: "aiOffice.messages.v1",
+  config: "aiOffice.firebaseConfig",
+  limits: "aiOffice.limits.v1",
+  channels: "aiOffice.channels.v1",
+  profiles: "aiOffice.profiles.v1",
+  memos: "aiOffice.memos.v1",
+  lotto: "aiOffice.lotto.v1",
+  author: "aiOffice.author",
+  room: "aiOffice.room"
+};
+
+const store = {
+  get(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch (e) { return fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* 용량 초과 등 */ }
+  },
+  del(key) { try { localStorage.removeItem(key); } catch (e) {} }
+};
+
+const state = {
+  theme: store.get(KEYS.theme, "light"),
+  view: "meeting",
+  tab: "chat",
+  lastNav: "meeting",
+  room: store.get(KEYS.room, "great"),
+  author: store.get(KEYS.author, "me"),
+  pendingAttachment: null,
+  messages: {},
+  localMessages: store.get(KEYS.messages, null),
+  mentionOnly: false,
+  fb: { config: null, db: null, app: null, unsub: null, status: "local", error: "", projectId: "" },
+  limits: [],
+  channels: [],
+  profiles: store.get(KEYS.profiles, {}),
+  memos: store.get(KEYS.memos, []),
+  lotto: store.get(KEYS.lotto, { current: [], saved: [] })
+};
+
+/* ── 유틸 ─────────────────────────────────────────────── */
+function esc(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function uid() { return "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function fmtTime(ts) {
+  const d = new Date(ts);
+  let h = d.getHours();
+  const m = String(d.getMinutes()).padStart(2, "0");
+  const ap = h < 12 ? "오전" : "오후";
+  h = h % 12 || 12;
+  return `${ap} ${h}:${m}`;
+}
+function fmtDateDivider(ts) {
+  const d = new Date(ts);
+  const w = "일월화수목금토"[d.getDay()];
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 ${w}요일`;
+}
+function memberById(id) { return DATA.members.find(m => m.id === id) || null; }
+function profileOf(id) {
+  const base = memberById(id);
+  if (!base) return null;
+  return Object.assign({}, base, state.profiles[id] || {});
+}
+function toast(msg, ms = 2200) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.hidden = false;
+  requestAnimationFrame(() => el.classList.add("show"));
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => {
+    el.classList.remove("show");
+    setTimeout(() => { el.hidden = true; }, 220);
+  }, ms);
+}
+function downloadify(url) { return url; }
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch (e) { return ""; }
+}
+
+/* ── 테마 ─────────────────────────────────────────────── */
+function applyTheme(next) {
+  state.theme = next;
+  document.documentElement.dataset.theme = next;
+  store.set(KEYS.theme, next);
+  $("#themeIcon").textContent = next === "dark" ? "🌙" : "☀️";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", next === "dark" ? "#161210" : "#FAF7F2");
+}
+
+/* ── 로컬 메시지 ──────────────────────────────────────── */
+function seedMessages() {
+  const now = new Date();
+  const out = {};
+  Object.keys(DATA.seedMessages).forEach(roomId => {
+    out[roomId] = DATA.seedMessages[roomId].map((m, i) => {
+      const [hh, mm] = m.time.split(":").map(Number);
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, i);
+      return {
+        id: `seed-${roomId}-${i}`,
+        senderId: m.senderId,
+        senderName: (memberById(m.senderId) || {}).name || m.senderId,
+        text: m.text,
+        mentions: parseMentions(m.text),
+        createdAt: d.getTime(),
+        seed: true
+      };
+    });
+  });
+  return out;
+}
+function initMessages() {
+  if (state.localMessages && typeof state.localMessages === "object") {
+    state.messages = state.localMessages;
+    Object.keys(DATA.seedMessages).forEach(r => {
+      if (!Array.isArray(state.messages[r])) state.messages[r] = [];
+    });
+  } else {
+    state.messages = seedMessages();
+    saveLocalMessages();
+  }
+}
+function saveLocalMessages() {
+  // 이미지 dataURL은 저장하지 않습니다(용량 보호).
+  const slim = {};
+  Object.keys(state.messages).forEach(r => {
+    slim[r] = (state.messages[r] || []).slice(-200).map(m => {
+      if (!m.attachment) return m;
+      const a = Object.assign({}, m.attachment);
+      delete a.dataUrl;
+      return Object.assign({}, m, { attachment: a });
+    });
+  });
+  store.set(KEYS.messages, slim);
+}
+function todayLabel() {
+  const d = new Date();
+  const w = "일월화수목금토"[d.getDay()];
+  return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${w}요일`;
+}
+function parseMentions(text) {
+  const names = ["all", "피클", "서브폰", "claude", "gpt", "뮤즈", "나", "대장님"];
+  const found = [];
+  String(text || "").replace(/@([가-힣A-Za-z]+)/g, (m, name) => {
+    if (names.includes(name.toLowerCase())) found.push(name.toLowerCase());
+    return m;
+  });
+  return Array.from(new Set(found));
+}
+
+/* ── Firebase ────────────────────────────────────────── */
+function readSavedConfig() {
+  const fromStore = store.get(KEYS.config, null);
+  if (fromStore && fromStore.disabled) return null;
+  if (fromStore && fromStore.apiKey) return fromStore;
+  const fromFile = window.AI_OFFICE_FIREBASE_CONFIG;
+  if (fromFile && fromFile.apiKey) return fromFile;
+  return null;
+}
+function parseConfigText(text) {
+  const src = String(text || "").trim();
+  if (!src) throw new Error("설정 값이 비어 있습니다.");
+  let raw = src;
+  const brace = src.indexOf("{");
+  const last = src.lastIndexOf("}");
+  if (brace >= 0 && last > brace) raw = src.slice(brace, last + 1);
+  raw = raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  let obj;
+  try {
+    obj = JSON.parse(raw);
+  } catch (e) {
+    // 작은따옴표·따옴표 없는 키를 관대하게 처리
+    try {
+      const relaxed = raw
+        .replace(/([{,]\s*)([A-Za-z0-9_]+)\s*:/g, '$1"$2":')
+        .replace(/'/g, '"')
+        .replace(/,\s*([}\]])/g, "$1");
+      obj = JSON.parse(relaxed);
+    } catch (e2) {
+      throw new Error("JSON 형식을 읽지 못했습니다. firebaseConfig 객체를 그대로 붙여넣어 주세요.");
+    }
+  }
+  ["apiKey", "projectId", "appId"].forEach(k => {
+    if (!obj[k]) throw new Error(`필수 항목이 없습니다: ${k}`);
+  });
+  return {
+    apiKey: obj.apiKey, authDomain: obj.authDomain || "", projectId: obj.projectId,
+    storageBucket: obj.storageBucket || "", messagingSenderId: obj.messagingSenderId || "",
+    appId: obj.appId, measurementId: obj.measurementId || ""
+  };
+}
+
+async function initFirebase(config) {
+  if (!config) { teardownFirebase(); return false; }
+  if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} state.fb.unsub = null; }
+  state.fb.config = config;
+  state.fb.projectId = config.projectId || "";
+  state.fb.status = "connecting";
+  renderModeBadge();
+  try {
+    const appMod = await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js");
+    const fsMod = await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js");
+    window.__aiOfficeFs = fsMod;
+    const app = appMod.initializeApp(config, "ai-office-" + Date.now());
+    const db = fsMod.getFirestore(app);
+    state.fb.app = app;
+    state.fb.db = db;
+    state.fb.status = "live";
+    state.fb.error = "";
+    // 실시간 모드에서는 샘플 메시지를 비우고 실제 데이터만 보여줍니다.
+    state.messages[state.room] = [];
+    renderMessages();
+    subscribeRoom();
+    renderModeBadge();
+    return true;
+  } catch (e) {
+    console.warn("[AI Office] Firebase init failed:", e);
+    state.fb.status = "error";
+    state.fb.error = e.message || String(e);
+    state.fb.db = null;
+    renderModeBadge();
+    toast("실시간 연결 실패 — 로컬 모드로 계속합니다");
+    return false;
+  }
+}
+function teardownFirebase() {
+  if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} }
+  state.fb.unsub = null;
+  state.fb.db = null;
+  state.fb.app = null;
+  state.fb.status = "local";
+  state.fb.error = "";
+  renderModeBadge();
+}
+
+function subscribeRoom() {
+  const db = state.fb.db;
+  if (!db) return;
+  const fs = window.__aiOfficeFs;
+  if (!fs) return;
+  if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} state.fb.unsub = null; }
+  const col = fs.collection(db, "rooms", state.room, "messages");
+  const q = fs.query(col, fs.orderBy("createdAt", "asc"), fs.limit(300));
+  let first = true;
+  try {
+  state.fb.unsub = fs.onSnapshot(q, snap => {
+    const list = snap.docs.map(doc => {
+      const d = doc.data() || {};
+      const ts = d.createdAt && typeof d.createdAt.toMillis === "function"
+        ? d.createdAt.toMillis() : (d.clientCreatedAt || Date.now());
+      return {
+        id: doc.id,
+        senderId: d.senderId || "unknown",
+        senderName: d.senderName || (memberById(d.senderId) || {}).name || "AI",
+        text: d.text || "",
+        mentions: Array.isArray(d.mentions) ? d.mentions : parseMentions(d.text),
+        createdAt: ts,
+        clientCreatedAt: d.clientCreatedAt || 0,
+        attachment: d.attachmentName ? { name: d.attachmentName, type: d.attachmentType || "" } : null
+      };
+    }).sort((a, b) => (a.createdAt - b.createdAt) || (a.clientCreatedAt - b.clientCreatedAt));
+    const scroller = $("#chatScroll");
+    const nearBottom = !scroller || (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 180);
+    state.messages[state.room] = list;
+    if (state.view === "meeting" && state.tab === "chat") {
+      renderMessages();
+      if (first || nearBottom) requestAnimationFrame(() => scrollChatToBottom());
+    }
+    if (first) {
+      first = false;
+      // 첫 스냅샷: 비어 있으면 웰컴 카드가 안내하므로 토스트는 띄우지 않습니다.
+    }
+  }, err => {
+    console.warn("[AI Office] Firestore subscribe error:", err);
+    state.fb.error = err.message || String(err);
+    toast("Firestore 권한을 확인해 주세요 (규칙 설정 필요)", 3200);
+    renderModeBadge();
+  });
+  } catch (e) {
+    console.warn("[AI Office] Firestore query error:", e);
+    state.fb.error = e.message || String(e);
+    toast("Firestore 구독을 시작하지 못했어요", 2800);
+  }
+}
+
+async function writeFirebaseMessage(msg) {
+  const db = state.fb.db;
+  const fs = window.__aiOfficeFs;
+  if (!db || !fs) throw new Error("실시간 DB가 연결되어 있지 않습니다.");
+  const payload = {
+    senderId: msg.senderId,
+    senderName: msg.senderName,
+    text: msg.text,
+    mentions: msg.mentions,
+    createdAt: fs.serverTimestamp(),
+    clientCreatedAt: Date.now()
+  };
+  if (msg.attachment) {
+    payload.attachmentName = msg.attachment.name || "";
+    payload.attachmentType = msg.attachment.type || "";
+  }
+  await fs.addDoc(fs.collection(db, "rooms", state.room, "messages"), payload);
+}
+
+function renderModeBadge() {
+  const badge = $("#aiBadge");
+  const pill = $("#modePill");
+  if (!badge || !pill) return;
+  const st = state.fb.status;
+  badge.classList.toggle("live", st === "live");
+  pill.textContent = st === "live" ? "실시간" : st === "connecting" ? "연결중" : "로컬";
+  badge.title = st === "live"
+    ? `Firebase 실시간 연결 (${state.fb.projectId || "project"})`
+    : "로컬 모드 · 눌러서 Firebase 연결";
+}
+
+/* ── 메시지 전송 ─────────────────────────────────────── */
+async function sendMessage() {
+  const input = $("#composerInput");
+  const text = input.value.trim();
+  if (!text && !state.pendingAttachment) { input.focus(); return; }
+  const sender = profileOf(state.author) || profileOf("me");
+  const msg = {
+    id: uid(),
+    senderId: sender.id,
+    senderName: state.author === "me" ? "나" : sender.name,
+    text,
+    mentions: parseMentions(text),
+    createdAt: Date.now()
+  };
+  if (state.pendingAttachment) {
+    msg.attachment = state.pendingAttachment;
+    state.pendingAttachment = null;
+    renderComposerMeta();
+  }
+  input.value = "";
+  autoGrow();
+  hideMentionPop();
+  const sendBtn = $("#sendBtn");
+  sendBtn.disabled = true;
+
+  if (state.fb.status === "live" && state.fb.db) {
+    try {
+      await writeFirebaseMessage(msg);
+    } catch (e) {
+      console.warn("[AI Office] write failed:", e);
+      toast("전송 실패 — 기기에 임시 저장했어요", 2800);
+      msg.failed = true;
+      pushLocalMessage(msg);
+      renderMessages();
+    }
+  } else {
+    pushLocalMessage(msg);
+    renderMessages();
+  }
+  sendBtn.disabled = false;
+  scrollChatToBottom();
+  input.focus();
+}
+
+function pushLocalMessage(msg) {
+  if (!Array.isArray(state.messages[state.room])) state.messages[state.room] = [];
+  state.messages[state.room].push(msg);
+  saveLocalMessages();
+}
+
+/* ── 회의실 렌더 ─────────────────────────────────────── */
+function roomById(id) { return DATA.rooms.find(r => r.id === id) || DATA.rooms[0]; }
+
+function renderRoomTabs() {
+  const wrap = $("#roomTabs");
+  wrap.innerHTML = DATA.rooms.map(r => `
+    <button class="room-tab ${r.id === state.room ? "active" : ""}" data-room="${r.id}" role="tab"
+      aria-selected="${r.id === state.room}" type="button">
+      <span class="tab-emoji">${r.emoji}</span>${esc(r.name)}
+    </button>`).join("");
+  $$(".room-tab", wrap).forEach(btn => {
+    btn.addEventListener("click", () => switchRoom(btn.dataset.room));
+  });
+}
+
+function renderRoomStatus() {
+  const r = roomById(state.room);
+  $("#roomStatusIcon").textContent = r.emoji;
+  $("#roomStatusText").innerHTML = `${esc(r.desc)} · <b>ON ${r.on}명</b>`;
+}
+
+function renderMessages() {
+  const list = state.messages[state.room] || [];
+  const box = $("#chatList");
+  let shown = list;
+  if (state.mentionOnly) shown = list.filter(m => (m.mentions || []).length > 0);
+
+  if (!shown.length) {
+    const r = roomById(state.room);
+    if (state.mentionOnly) {
+      box.innerHTML = `<div class="chat-empty">아직 멘션된 메시지가 없어요.<br>@all 로 지시를 남겨 보세요.</div>`;
+    } else {
+      box.innerHTML = `
+        <div class="chat-welcome">
+          <div class="cw-emoji">${r.emoji}</div>
+          <div class="cw-title">${esc(r.name)}에 오셨습니다</div>
+          <div class="cw-desc">${esc(r.note)}<br>@all 로 첫 지시를 남기면 6명이 함께 봅니다.</div>
+          <div class="cw-chips">
+            <button class="cw-chip" data-quick="@all 오늘 할 일 세 가지로 정리해 줘" type="button">@all 오늘 할 일 정리</button>
+            <button class="cw-chip" data-quick="@피클 아침 브리핑 요약해 줘" type="button">@피클 브리핑</button>
+            <button class="cw-chip" data-quick="@서브폰 스레드 점검하고 보고해 줘" type="button">@서브폰 스레드 점검</button>
+          </div>
+          <div class="cw-note">${state.fb.status === "live" ? "⚡ 실시간 연결됨" : "📱 로컬 모드 · 이 기기에만 저장"} · rooms/${esc(state.room)}/messages</div>
+        </div>`;
+      $$("[data-quick]", box).forEach(btn => {
+        btn.addEventListener("click", () => {
+          const input = $("#composerInput");
+          input.value = btn.dataset.quick;
+          input.focus();
+          autoGrow();
+        });
+      });
+    }
+    return;
+  }
+
+  let lastDate = "";
+  const html = shown.map(m => {
+    const mem = profileOf(m.senderId) || { name: m.senderName, color: "me", badge: "" };
+    const name = m.senderId === "me" ? "나" : (mem.name || m.senderName);
+    const color = mem.color || "me";
+    const mine = m.senderId === "me";
+    const dateKey = new Date(m.createdAt).toDateString();
+    let divider = "";
+    if (dateKey !== lastDate) {
+      lastDate = dateKey;
+      divider = `<div class="date-divider"><span>${fmtDateDivider(m.createdAt)}</span></div>`;
+    }
+    const badge = m.senderId === "me" ? "" : `<span class="msg-badge">${esc(mem.badge || "AI")}</span>`;
+    const attach = m.attachment ? `
+      <div class="msg-attach">${m.attachment.dataUrl && String(m.attachment.type || "").startsWith("image/")
+        ? `<img src="${m.attachment.dataUrl}" alt="${esc(m.attachment.name || "첨부 이미지")}" />`
+        : `📎 ${esc(m.attachment.name || "첨부 파일")}`}</div>` : "";
+    return `${divider}
+      <div class="message ${mine ? "mine" : ""}" data-id="${esc(m.id)}">
+        <div class="msg-avatar avatar-${color}">${esc(mem.avatarText || name.slice(0, 1))}</div>
+        <div class="msg-body">
+          <div class="msg-top">
+            <span class="msg-name">${esc(name)}</span>${badge}
+            <span class="msg-time">${fmtTime(m.createdAt)}</span>
+            ${m.failed ? `<span class="msg-time" title="전송 실패">· 임시</span>` : ""}
+          </div>
+          <div class="bubble">${highlightMentions(esc(m.text))}${attach}</div>
+        </div>
+      </div>`;
+  }).join("");
+  box.innerHTML = html;
+}
+
+function highlightMentions(safeText) {
+  return safeText.replace(/@(all|피클|서브폰|Claude|GPT|뮤즈|나|대장님)/gi, m => `<span class="mention">${m}</span>`);
+}
+
+function scrollChatToBottom(smooth) {
+  const el = $("#chatScroll");
+  if (!el) return;
+  el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+  updateChatFade();
+}
+function updateChatFade() {
+  const el = $("#chatScroll");
+  if (!el) return;
+  el.classList.toggle("scrolled", el.scrollTop > 3);
+}
+
+function switchRoom(roomId) {
+  if (!roomById(roomId)) return;
+  state.room = roomId;
+  store.set(KEYS.room, roomId);
+  renderRoomTabs();
+  renderRoomStatus();
+  if (state.fb.status === "live" && state.fb.db) {
+    state.messages[roomId] = [];
+    subscribeRoom();
+  }
+  renderMessages();
+  scrollChatToBottom();
+  if (state.tab === "chat") showView("meeting");
+}
+
+/* ── 뷰 전환 ─────────────────────────────────────────── */
+function showView(name) {
+  state.view = name;
+  $$(".view").forEach(v => { v.hidden = v.dataset.view !== name; });
+  $$(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === name));
+  if (name === "meeting") {
+    // 뷰가 보인 뒤 스크롤을 아래로
+    requestAnimationFrame(() => scrollChatToBottom());
+  }
+  if (!["bots", "memos"].includes(name)) state.lastNav = name;
+  if (name === "map" && !$("#mapBody").children.length) renderMap();
+  if (name === "dashboard" && !$("#dashboardBody").children.length) renderDashboard();
+  if (name === "calendar" && !$("#calendarBody").children.length) renderCalendar();
+  if (name === "limits" && !$("#limitsBody").children.length) renderLimits();
+  if (name === "lotto" && !$("#lottoBody").children.length) renderLotto();
+}
+
+function setTab(tab) {
+  state.tab = tab;
+  $$(".tab-item").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  const nav = $("#navGrid");
+  if (tab === "chat") {
+    nav.hidden = false;
+    nav.style.display = "";
+    showView(state.lastNav || "meeting");
+  } else {
+    nav.hidden = true;
+    nav.style.display = "none";
+    if (tab === "bots") { renderBots(); showView("bots"); }
+    if (tab === "memos") { renderMemos(); showView("memos"); }
+  }
+}
+
+/* ── 맵 ──────────────────────────────────────────────── */
+function renderMap() {
+  const totalOn = DATA.members.filter(m => m.status === "online").length;
+  const roomsHtml = DATA.rooms.map(r => {
+    const seats = (r.members || []).map(id => {
+      const p = profileOf(id); if (!p) return "";
+      return `<span class="seat"><span class="mini-avatar avatar-${p.color}">${esc(p.avatarText)}</span>${esc(p.name)}<i class="live-dot ${p.status}"></i></span>`;
+    }).join("");
+    return `
+      <button class="map-room ${r.id === state.room ? "here" : ""}" data-open-room="${r.id}" type="button">
+        <div class="map-room-head">
+          <span class="map-room-name">${r.emoji} ${esc(r.name)}</span>
+          <span class="map-room-desc">${esc(r.desc)}</span>
+          <span class="on-badge">ON ${r.on}</span>
+        </div>
+        <div class="seats">${seats}</div>
+      </button>`;
+  }).join("");
+
+  const locations = DATA.members.map(m => {
+    const p = profileOf(m.id);
+    const room = roomById(p.room);
+    const stText = p.status === "online" ? "활동 중" : p.status === "idle" ? "대기" : "자리 비움";
+    return `
+      <div class="loc-row">
+        <div class="loc-avatar avatar-${p.color}">${esc(p.avatarText)}</div>
+        <div class="loc-main">
+          <div class="loc-name">${esc(p.name)} <span class="live-dot ${p.status}" style="display:inline-block;width:6px;height:6px;border-radius:50%;background:${p.status === "online" ? "var(--mint)" : p.status === "idle" ? "#E3B25F" : "#B9AB98"}"></span></div>
+          <div class="loc-sub">${esc(p.role)} · ${stText} · ${esc(p.lastSeen || "")}</div>
+        </div>
+        <button class="loc-room" data-open-room="${p.room}" type="button">${room.emoji} ${esc(room.name)}</button>
+      </div>`;
+  }).join("");
+
+  $("#mapBody").innerHTML = `
+    <div class="page-head">
+      <div><div class="page-title">오피스 맵</div><div class="page-sub">누가 어느 방에 있는지 한눈에</div></div>
+      <span class="page-chip">${totalOn}명 활동 중</span>
+    </div>
+    <div class="map-hero">
+      <div class="map-hero-top">
+        <h3>3F · 디지털노마드</h3>
+        <span class="floor-tag">멤버 ${DATA.members.length}</span>
+      </div>
+      <div class="map-hero-sub">지금 <b>${totalOn}명</b>이 근무 중이에요 · 방을 누르면 바로 입장</div>
+      ${roomsHtml}
+      <div class="corridor">CORRIDOR · 복도</div>
+      <div class="map-legend">
+        <span><i></i>활동 중</span><span><i class="idle"></i>대기</span><span><i class="away"></i>자리 비움</span>
+      </div>
+    </div>
+    <div class="section-title">멤버 위치 <span class="link">탭해서 입장</span></div>
+    <div class="card">${locations}</div>
+    <div class="empty-hint">방 배치는 노션 「AI 협의실」 구성과 같은 6명 기준이에요.</div>`;
+
+  $$("[data-open-room]", $("#mapBody")).forEach(el => {
+    el.addEventListener("click", () => {
+      const id = el.dataset.openRoom;
+      setTab("chat");
+      switchRoom(id);
+    });
+  });
+}
+
+/* ── 대시보드 ────────────────────────────────────────── */
+function renderDashboard() {
+  const groups = [
+    { key: "프로젝트", title: "프로젝트" },
+    { key: "판매", title: "부업 · 판매" },
+    { key: "공모전", title: "공모전" },
+    { key: "혜택", title: "혜택 · 응모" },
+    { key: "채널", title: "채널" },
+    { key: "상품", title: "다음 상품" }
+  ];
+  const cardHtml = (d) => `
+    <div class="card dash-card">
+      <div class="dash-top">
+        <div class="dash-icon">${d.icon}</div>
+        <div style="min-width:0">
+          <div class="dash-title">${esc(d.title)}</div>
+          <div class="dash-sub">${esc(d.sub)}</div>
+        </div>
+        <span class="status-pill tone-${d.tone}">${esc(d.status)}</span>
+      </div>
+      <div class="facts">
+        ${d.facts.map(f => `<div class="fact"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("")}
+      </div>
+      <div class="dash-note">💡 ${esc(d.note)}</div>
+    </div>`;
+
+  const html = groups.map(g => {
+    const items = DATA.dashboard.filter(d => d.group === g.key);
+    if (!items.length) return "";
+    return `<div class="section-title">${g.title}</div>${items.map(cardHtml).join("")}`;
+  }).join("");
+
+  $("#dashboardBody").innerHTML = `
+    <div class="page-head">
+      <div><div class="page-title">대시보드</div><div class="page-sub">${todayLabel()} · 재찬님</div></div>
+      <span class="page-chip">오늘 점검 3건</span>
+    </div>
+    <div class="kpi-row">
+      ${DATA.kpis.map(k => `<div class="kpi ${k.tone}"><div class="kpi-value">${esc(k.value)}<small>${esc(k.unit)}</small></div><div class="kpi-label">${esc(k.label)}</div></div>`).join("")}
+    </div>
+    ${html}
+    <div class="empty-hint">수치는 마지막 점검 기준이에요. 새 보고가 오면 갱신해 드릴게요.</div>`;
+}
+
+/* ── 캘린더 ──────────────────────────────────────────── */
+function renderCalendar() {
+  const days = DATA.calendar.map(day => {
+    const [mm, dd] = day.date.split("-");
+    const items = day.items.map(it => `
+      <div class="cal-item ${it.strong ? "strong" : ""}">
+        <span class="cal-time">${esc(it.time)}</span>
+        <span class="cal-title">${esc(it.title)}</span>
+        <span class="tag tag-${it.tone}">${esc(it.tag)}</span>
+      </div>`).join("");
+    return `
+      <div class="day ${day.today ? "today" : ""}">
+        <div class="day-date">
+          <div class="date-pill"><b>${dd}</b><span>${day.weekday}</span></div>
+        </div>
+        <div class="day-items">${items}</div>
+      </div>`;
+  }).join("");
+
+  $("#calendarBody").innerHTML = `
+    <div class="page-head">
+      <div><div class="cal-month">11월 <small>2026</small></div><div class="page-sub">주요 일정 · 마감일 타임라인</div></div>
+      <span class="page-chip">D-5 공모전</span>
+    </div>
+    <div class="card" style="padding:14px 13px 2px">
+      ${days}
+    </div>
+    <div class="empty-hint">발표일은 응모처 공지에 따라 하루 정도 달라질 수 있어요.</div>`;
+}
+
+/* ── AI 한도 ─────────────────────────────────────────── */
+function renderLimits() {
+  const limitRows = state.limits.map(l => {
+    const pct = Math.max(0, Math.min(100, Number(l.used) || 0));
+    const cls = pct >= 85 ? "hot" : pct >= 65 ? "warn" : "";
+    const p = profileOf(l.id);
+    return `
+      <div class="card limit-card">
+        <div class="limit-avatar avatar-${p ? p.color : "me"}">${esc(p ? p.avatarText : l.icon)}</div>
+        <div class="limit-info">
+          <div class="limit-head">
+            <span class="limit-name">${esc(l.name)}</span>
+            <span class="limit-sub">${esc(l.sub)}</span>
+            <span class="limit-pct">${pct}%</span>
+          </div>
+          <div class="bar ${cls}"><i style="width:${pct}%"></i></div>
+          <textarea class="limit-note" data-limit-note="${esc(l.id)}" rows="1">${esc(l.note || "")}</textarea>
+        </div>
+      </div>`;
+  }).join("");
+
+  const channelRows = state.channels.map(c => `
+    <div class="channel-row">
+      <span class="channel-icon">${c.icon}</span>
+      <div class="channel-main">
+        <div class="channel-name">${esc(c.name)}</div>
+        <div class="channel-rule">${esc(c.rule)}</div>
+      </div>
+      <span class="status-pill tone-${c.tone}">${esc(c.status)}</span>
+    </div>`).join("");
+
+  $("#limitsBody").innerHTML = `
+    <div class="page-head">
+      <div><div class="page-title">AI 한도</div><div class="page-sub">AI별 사용량 · 채널별 주의 메모</div></div>
+      <span class="page-chip">직접 수정 가능</span>
+    </div>
+    <div class="section-title">AI별</div>
+    ${limitRows}
+    <div class="section-title">채널별</div>
+    <div class="card">${channelRows}</div>
+    <div class="empty-hint">메모 칸을 눌러 고치면 이 기기에 저장돼요.</div>`;
+
+  $$("[data-limit-note]", $("#limitsBody")).forEach(el => {
+    el.addEventListener("change", () => {
+      const l = state.limits.find(x => x.id === el.dataset.limitNote);
+      if (l) l.note = el.value.trim();
+      store.set(KEYS.limits, state.limits);
+      toast("메모를 저장했어요");
+    });
+  });
+}
+
+/* ── 로또 ────────────────────────────────────────────── */
+function ballClass(n) {
+  if (n <= 10) return "b1";
+  if (n <= 20) return "b2";
+  if (n <= 30) return "b3";
+  if (n <= 40) return "b4";
+  return "b5";
+}
+function drawLotto() {
+  const pool = Array.from({ length: 45 }, (_, i) => i + 1);
+  const picked = [];
+  while (picked.length < 6) {
+    const idx = Math.floor(Math.random() * pool.length);
+    picked.push(pool.splice(idx, 1)[0]);
+  }
+  state.lotto.current = picked.sort((a, b) => a - b);
+  store.set(KEYS.lotto, state.lotto);
+  renderLotto();
+}
+function saveLotto() {
+  if (!state.lotto.current || state.lotto.current.length !== 6) { toast("먼저 번호를 뽑아 주세요"); return; }
+  state.lotto.saved = state.lotto.saved || [];
+  state.lotto.saved.unshift({ numbers: state.lotto.current.slice(), at: Date.now() });
+  state.lotto.saved = state.lotto.saved.slice(0, 20);
+  store.set(KEYS.lotto, state.lotto);
+  renderLotto();
+  toast("행운 번호를 저장했어요 🍀");
+}
+
+function renderLotto() {
+  const cur = state.lotto.current || [];
+  const balls = cur.length
+    ? cur.map(n => `<div class="ball ${ballClass(n)}">${n}</div>`).join("")
+    : Array.from({ length: 6 }, () => `<div class="ball empty">?</div>`).join("");
+  const saved = (state.lotto.saved || []).map((s, i) => `
+    <div class="saved-set">
+      <div class="saved-balls">${s.numbers.map(n => `<span class="mini-ball ${ballClass(n)}">${n}</span>`).join("")}</div>
+      <span class="saved-date">${new Date(s.at).toLocaleDateString("ko-KR", { month: "2-digit", day: "2-digit" })}</span>
+      <button class="icon-btn" data-del-lotto="${i}" type="button" aria-label="삭제">✕</button>
+    </div>`).join("");
+
+  $("#lottoBody").innerHTML = `
+    <div class="page-head">
+      <div><div class="page-title">로또</div><div class="page-sub">행운 번호 추천 · 재미로만!</div></div>
+      <span class="page-chip">6 / 45</span>
+    </div>
+    <div class="card lotto-card">
+      <div class="lotto-title">🍀 오늘의 행운 번호</div>
+      <div class="lotto-sub">${cur.length ? "마음에 들면 저장해 두세요" : "버튼을 눌러 번호를 뽑아 보세요"}</div>
+      <div class="balls">${balls}</div>
+      <div class="lotto-actions">
+        <button class="btn btn-primary" id="lottoDrawBtn" type="button">🎲 번호 뽑기</button>
+        <button class="btn btn-ghost" id="lottoSaveBtn" type="button">저장</button>
+      </div>
+    </div>
+    <div class="section-title">저장한 번호 <span class="link">${(state.lotto.saved || []).length}개</span></div>
+    <div class="card">${saved || `<div class="empty-hint">저장한 번호가 아직 없어요.</div>`}</div>
+    <div class="empty-hint">번호는 이 기기에만 저장돼요. 구매는 직접 해 주세요!</div>`;
+
+  $("#lottoDrawBtn").addEventListener("click", drawLotto);
+  $("#lottoSaveBtn").addEventListener("click", saveLotto);
+  $$("[data-del-lotto]", $("#lottoBody")).forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.lotto.saved.splice(Number(btn.dataset.delLotto), 1);
+      store.set(KEYS.lotto, state.lotto);
+      renderLotto();
+    });
+  });
+}
+
+/* ── 봇 ──────────────────────────────────────────────── */
+function renderBots() {
+  const cards = DATA.members.map(base => {
+    const p = profileOf(base.id);
+    const st = p.status === "online" ? "활동 중" : p.status === "idle" ? "대기" : "자리 비움";
+    return `
+      <div class="card bot-card">
+        <div class="bot-head">
+          <div class="bot-avatar avatar-${p.color}">${esc(p.avatarText)}</div>
+          <div style="min-width:0">
+            <div class="bot-name">${esc(p.name)} ${p.id === "me" ? "" : `<span class="msg-badge">${esc(p.badge || "AI")}</span>`}</div>
+            <div class="bot-role">${esc(p.role)}</div>
+          </div>
+          <button class="bot-status ${p.status}" data-cycle-status="${p.id}" type="button" title="상태 바꾸기"><i></i>${st}</button>
+        </div>
+        <div class="bot-desc">${esc(p.detail || "")}</div>
+        <div class="bot-chips">${(p.channels || []).map(c => `<span class="bot-chip">${esc(c)}</span>`).join("")}</div>
+        <div class="bot-actions">
+          ${p.id === "me" ? "" : `<button class="btn btn-primary" data-call="${p.id}" type="button">📣 부르기</button>`}
+          <button class="btn btn-ghost" data-profile="${p.id}" type="button">⚙ 프로필</button>
+        </div>
+      </div>`;
+  }).join("");
+
+  $("#botsBody").innerHTML = `
+    <div class="page-head">
+      <div><div class="page-title">AI 봇</div><div class="page-sub">멤버 6명 · 역할과 상태</div></div>
+      <span class="page-chip">전원 호출</span>
+    </div>
+    <div class="card bots-call-card" style="padding:12px 13px;margin-bottom:10px;display:flex;align-items:center;gap:10px">
+      <div style="font-size:20px">📣</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:12.5px;font-weight:800">전원에게 한 번에 지시하기</div>
+        <div style="font-size:10.5px;color:var(--text-2);margin-top:2px">@all 로 회의실에 남기면 모두가 봅니다.</div>
+      </div>
+      <button class="btn btn-primary" id="callAllBtn" type="button" style="height:34px;padding:0 14px;font-size:12px">@all</button>
+    </div>
+    ${cards}
+    <div class="empty-hint">상태 배지를 누르면 활동중 → 대기 → 자리 비움 순으로 바뀌어요.</div>`;
+
+  $$("[data-call]", $("#botsBody")).forEach(btn => {
+    btn.addEventListener("click", () => {
+      const p = profileOf(btn.dataset.call);
+      const room = roomById(p.room);
+      setTab("chat");
+      switchRoom(room.id);
+      const input = $("#composerInput");
+      input.value = `@${p.name} `;
+      input.focus();
+      autoGrow();
+    });
+  });
+  $$("[data-profile]", $("#botsBody")).forEach(btn => {
+    btn.addEventListener("click", () => openBotSheet(btn.dataset.profile));
+  });
+  $$("[data-cycle-status]", $("#botsBody")).forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.cycleStatus;
+      const p = profileOf(id);
+      const next = p.status === "online" ? "idle" : p.status === "idle" ? "away" : "online";
+      state.profiles[id] = Object.assign({}, state.profiles[id] || {}, { status: next });
+      // 멤버 기본값도 즉시 반영(맵·봇 공통)
+      const base = memberById(id);
+      if (base) base.status = next;
+      store.set(KEYS.profiles, state.profiles);
+      renderBots();
+    });
+  });
+  $("#callAllBtn").addEventListener("click", () => {
+    setTab("chat");
+    const input = $("#composerInput");
+    input.value = "@all ";
+    input.focus();
+    autoGrow();
+  });
+}
+
+function openBotSheet(id) {
+  const p = profileOf(id);
+  if (!p) return;
+  $("#botSheetBody").innerHTML = `
+    <div class="sheet-label">이름</div>
+    <input class="cfg-area" id="botName" style="min-height:0;height:42px;font-family:inherit;font-size:13px" value="${esc(p.name)}" />
+    <div class="sheet-label">역할</div>
+    <input class="cfg-area" id="botRole" style="min-height:0;height:42px;font-family:inherit;font-size:13px" value="${esc(p.role)}" />
+    <div class="sheet-label">설명 · 메모</div>
+    <textarea class="cfg-area" id="botDetail" style="min-height:84px;font-family:inherit;font-size:12.5px">${esc(p.detail || "")}</textarea>
+    <div class="sheet-label">상태</div>
+    <div style="display:flex;gap:6px">
+      ${["online", "idle", "away"].map(st => `
+        <button class="mention-chip ${p.status === st ? "all" : ""}" data-bot-status="${st}" type="button" style="flex:1;text-align:center">
+          ${st === "online" ? "활동 중" : st === "idle" ? "대기" : "자리 비움"}
+        </button>`).join("")}
+    </div>
+    <div class="cfg-actions">
+      <button class="btn btn-primary" id="botSave" type="button">저장</button>
+      <button class="btn btn-ghost" id="botReset" type="button">기본값</button>
+    </div>`;
+  let status = p.status;
+  $$("[data-bot-status]", $("#botSheetBody")).forEach(btn => {
+    btn.addEventListener("click", () => {
+      status = btn.dataset.botStatus;
+      $$("[data-bot-status]", $("#botSheetBody")).forEach(b => b.classList.toggle("all", b === btn));
+    });
+  });
+  $("#botSave").addEventListener("click", () => {
+    const name = $("#botName").value.trim() || p.name;
+    const role = $("#botRole").value.trim() || p.role;
+    const detail = $("#botDetail").value.trim();
+    state.profiles[id] = Object.assign({}, state.profiles[id] || {}, { name, role, detail, status });
+    const base = memberById(id);
+    if (base) { base.name = name; base.role = role; base.detail = detail; base.status = status; }
+    store.set(KEYS.profiles, state.profiles);
+    closeSheets();
+    renderBots();
+    renderMapIfVisible();
+    toast("프로필을 저장했어요");
+  });
+  $("#botReset").addEventListener("click", () => {
+    delete state.profiles[id];
+    store.set(KEYS.profiles, state.profiles);
+    closeSheets();
+    renderBots();
+    toast("기본값으로 되돌렸어요");
+  });
+  openSheet("#botSheet");
+}
+
+/* ── 메모 ────────────────────────────────────────────── */
+function renderMemos() {
+  const items = DATA.memos.concat(state.memos);
+  const cards = items.map(m => {
+    const isUser = !!m.user;
+    const inner = `
+      <div class="memo-icon">${m.icon || "🔗"}</div>
+      <div class="memo-title">${esc(m.title)}</div>
+      <div class="memo-sub">${esc(m.sub || hostOf(m.url))}</div>
+      <span class="memo-tag">${esc(m.tag || "링크")}</span>
+      ${isUser ? `<button class="memo-del" data-del-memo="${esc(m.id)}" type="button" aria-label="삭제">✕</button>` : ""}`;
+    if (m.url) {
+      return `<a class="memo-card" href="${esc(downloadify(m.url))}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+    }
+    return `<div class="memo-card">${inner}</div>`;
+  }).join("");
+
+  $("#memosBody").innerHTML = `
+    <div class="page-head">
+      <div><div class="page-title">메모</div><div class="page-sub">노션 · 드라이브 · 공모전 링크</div></div>
+      <span class="page-chip">${items.length}개</span>
+    </div>
+    <div class="memo-grid">${cards}</div>
+    <div class="section-title">메모 추가</div>
+    <div class="card memo-form">
+      <h4>내 링크 · 메모 저장</h4>
+      <div class="field"><label for="memoTitle">제목</label><input id="memoTitle" placeholder="예: 12월 공모전 후보" /></div>
+      <div class="field"><label for="memoUrl">링크 (선택)</label><input id="memoUrl" inputmode="url" placeholder="https://" /></div>
+      <div class="field"><label for="memoSub">메모 (선택)</label><textarea id="memoSub" rows="2" placeholder="짧은 설명"></textarea></div>
+      <button class="btn btn-primary" id="memoAddBtn" type="button">＋ 저장하기</button>
+    </div>
+    <div class="empty-hint">메모는 이 기기에 저장돼요. Firebase 연결 시 동기화는 다음 단계에서 붙일 수 있어요.</div>`;
+
+  $("#memoAddBtn").addEventListener("click", addMemo);
+  $$("[data-del-memo]", $("#memosBody")).forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      state.memos = state.memos.filter(m => m.id !== btn.dataset.delMemo);
+      store.set(KEYS.memos, state.memos);
+      renderMemos();
+      toast("메모를 지웠어요");
+    });
+  });
+}
+
+function addMemo() {
+  const title = $("#memoTitle").value.trim();
+  let url = $("#memoUrl").value.trim();
+  const sub = $("#memoSub").value.trim();
+  if (!title) { toast("제목을 적어 주세요"); $("#memoTitle").focus(); return; }
+  if (url && !/^https?:\/\//i.test(url)) url = "https://" + url;
+  state.memos.unshift({ id: uid(), user: true, icon: "🔗", title, url, sub: sub || hostOf(url), tag: "내 메모" });
+  store.set(KEYS.memos, state.memos);
+  renderMemos();
+  toast("메모를 저장했어요");
+}
+
+/* ── + 시트 ──────────────────────────────────────────── */
+function openPlusSheet() {
+  const authors = DATA.members.map(m => {
+    const p = profileOf(m.id);
+    return `<button class="sheet-row ${state.author === m.id ? "active" : ""}" data-set-author="${m.id}" type="button">
+      <span class="r-icon mini-avatar avatar-${p.color}" style="width:26px;height:26px;border-radius:9px;display:grid;place-items:center;font-size:12px;font-weight:800">${esc(p.avatarText)}</span>
+      <span><span class="r-title">${esc(p.name)}</span><span class="r-sub">${esc(m.id === "me" ? "대장님으로 보내기" : p.role)}</span></span>
+      <span class="r-go">${state.author === m.id ? "✓" : ""}</span>
+    </button>`;
+  }).join("");
+
+  $("#plusSheetBody").innerHTML = `
+    <div class="sheet-label">빠른 템플릿</div>
+    <div>${DATA.quickTemplates.map((t, i) => `<button class="template-chip" data-template="${i}" type="button">${esc(t.label)}</button>`).join("")}</div>
+    <div class="sheet-label">첨부</div>
+    <button class="sheet-row" id="attachFile" type="button">
+      <span class="r-icon">🖼️</span><span><span class="r-title">파일 · 이미지</span><span class="r-sub">이미지는 300KB 이하만 미리보기</span></span><span class="r-go">›</span>
+    </button>
+    <div class="sheet-label">작성자 전환 <span style="font-weight:600;color:var(--muted)">— AI 대신 말할 때</span></div>
+    ${authors}`;
+
+  $$("[data-template]", $("#plusSheetBody")).forEach(btn => {
+    btn.addEventListener("click", () => {
+      const t = DATA.quickTemplates[Number(btn.dataset.template)];
+      const input = $("#composerInput");
+      input.value = t.text;
+      input.focus();
+      autoGrow();
+      closeSheets();
+    });
+  });
+  $("#attachFile").addEventListener("click", () => $("#fileInput").click());
+  $$("[data-set-author]", $("#plusSheetBody")).forEach(btn => {
+    btn.addEventListener("click", () => {
+      setAuthor(btn.dataset.setAuthor);
+      closeSheets();
+    });
+  });
+  openSheet("#plusSheet");
+}
+
+function setAuthor(id) {
+  state.author = id;
+  store.set(KEYS.author, id);
+  const input = $("#composerInput");
+  input.placeholder = id === "me"
+    ? "대장님, 지시를 한 줄로 (@all = 전원)"
+    : `${profileOf(id).name}(으)로 말하기 — @all = 전원`;
+  renderComposerMeta();
+}
+
+function renderComposerMeta() {
+  const meta = $("#composerMeta");
+  const parts = [];
+  if (state.author !== "me") {
+    const p = profileOf(state.author);
+    if (p) parts.push(`${p.avatarText} ${p.name}(으)로 보내는 중`);
+  }
+  if (state.pendingAttachment) parts.push(`📎 ${state.pendingAttachment.name}`);
+  meta.hidden = parts.length === 0;
+  $("#composerMetaText").textContent = parts.join(" · ");
+}
+
+function renderMapIfVisible() {
+  if (state.view === "map") renderMap();
+}
+
+/* ── 설정 모달 ───────────────────────────────────────── */
+function openSettings() {
+  const cfg = state.fb.config;
+  const st = state.fb.status;
+  const statusText = st === "live" ? "실시간 연결됨" : st === "connecting" ? "연결 중…" : st === "error" ? "연결 오류 — 로컬 모드" : "로컬 모드";
+  const body = `
+    <div class="status-box">
+      <span class="status-dot ${st === "live" ? "live" : ""}"></span>
+      <b>${statusText}</b>
+      <span>${cfg ? esc(cfg.projectId || "") : "Firebase 미설정"}</span>
+    </div>
+    <div class="sheet-label">firebaseConfig 붙여넣기</div>
+    <textarea class="cfg-area" id="cfgText" spellcheck="false" placeholder='{
+  "apiKey": "AIza...",
+  "authDomain": "my-office.firebaseapp.com",
+  "projectId": "my-office",
+  "storageBucket": "my-office.appspot.com",
+  "messagingSenderId": "000000000000",
+  "appId": "1:000000000000:web:abcdef"
+}'>${cfg ? esc(JSON.stringify(cfg, null, 2)) : ""}</textarea>
+    <div class="cfg-error" id="cfgError">${esc(state.fb.error || "")}</div>
+    <div class="cfg-actions">
+      <button class="btn btn-primary" id="cfgSave" type="button">저장 · 연결</button>
+      <button class="btn btn-ghost" id="cfgClear" type="button">연결 해제</button>
+    </div>
+    <div class="cfg-help">
+      <b style="color:var(--text)">준비 순서</b>
+      <ol>
+        <li>Firebase 콘솔에서 프로젝트를 만들고 <code>Firestore Database</code>를 생성합니다.</li>
+        <li>프로젝트 설정 → 내 앱 → 웹 앱 추가 후 <code>firebaseConfig</code>를 복사합니다.</li>
+        <li>위 칸에 붙여넣고 <b>저장 · 연결</b>을 누르면 바로 실시간 모드로 바뀝니다.</li>
+      </ol>
+      <div style="margin-top:8px">데이터 구조는 <code>rooms/{방}/messages</code> 이고, 외부 AI는 REST로 같은 컬렉션에 쓰면 됩니다. 자세한 예시는 <code>README.md</code>에 있어요.</div>
+      <div style="margin-top:8px">※ 테스트 중에는 Firestore 규칙을 열어 두고, 공개 후에는 규칙을 꼭 좁혀 주세요.</div>
+    </div>`;
+  $("#settingsBody").innerHTML = body;
+  $("#cfgSave").addEventListener("click", async () => {
+    const errEl = $("#cfgError");
+    try {
+      const cfg = parseConfigText($("#cfgText").value);
+      store.set(KEYS.config, cfg);
+      errEl.textContent = "";
+      closeSettings();
+      toast("Firebase 설정을 저장했어요 · 연결 중…", 2600);
+      const ok = await initFirebase(cfg);
+      if (ok) toast("실시간 모드로 연결됐어요 ⚡");
+      else {
+        // 연결 실패 시에도 설정은 남겨 두되 로컬로 동작
+        renderModeBadge();
+      }
+    } catch (e) {
+      errEl.textContent = e.message;
+    }
+  });
+  $("#cfgClear").addEventListener("click", () => {
+    // 이 기기에서 파일 설정까지 무시하고 로컬로 쓰겠다는 표시
+    store.set(KEYS.config, { disabled: true });
+    teardownFirebase();
+    $("#cfgText").value = "";
+    $("#cfgError").textContent = "";
+    toast("로컬 모드로 전환했어요");
+    closeSettings();
+  });
+  const modal = $("#settingsModal");
+  modal.hidden = false;
+  requestAnimationFrame(() => modal.classList.add("show"));
+}
+function closeSettings() {
+  const modal = $("#settingsModal");
+  modal.classList.remove("show");
+  setTimeout(() => { modal.hidden = true; }, 200);
+}
+
+/* ── 시트 공통 ───────────────────────────────────────── */
+function openSheet(sel) {
+  closeSheets(true);
+  const bd = $("#sheetBackdrop");
+  bd.hidden = false;
+  requestAnimationFrame(() => bd.classList.add("show"));
+  const sheet = $(sel);
+  sheet.hidden = false;
+  requestAnimationFrame(() => sheet.classList.add("open"));
+}
+function closeSheets(instant) {
+  const bd = $("#sheetBackdrop");
+  bd.classList.remove("show");
+  $$(".sheet").forEach(s => s.classList.remove("open"));
+  setTimeout(() => {
+    bd.hidden = true;
+    $$(".sheet").forEach(s => { s.hidden = true; });
+  }, instant ? 0 : 240);
+}
+
+/* ── 입력 보조 ───────────────────────────────────────── */
+function autoGrow() {
+  const el = $("#composerInput");
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 92) + "px";
+}
+function hideMentionPop() { $("#mentionPop").hidden = true; }
+function showMentionPop(query) {
+  const pop = $("#mentionPop");
+  const q = (query || "").toLowerCase();
+  const list = [{ id: "all", name: "전원", emoji: "📣" }].concat(
+    DATA.members.filter(m => m.id !== "me").map(m => {
+      const p = profileOf(m.id);
+      return { id: p.id, name: p.name, emoji: p.avatarText };
+    })
+  ).filter(x => !q || x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q));
+  if (!list.length) { hideMentionPop(); return; }
+  pop.innerHTML = list.map(x => `<button class="mention-chip ${x.id === "all" ? "all" : ""}" data-mention="${esc(x.name)}" type="button">${esc(x.emoji)} ${esc(x.name)}</button>`).join("");
+  $$("[data-mention]", pop).forEach(btn => {
+    btn.addEventListener("click", () => insertMention(btn.dataset.mention));
+  });
+  pop.hidden = false;
+}
+function insertMention(name) {
+  const input = $("#composerInput");
+  const value = input.value;
+  const m = value.match(/(^|\s)@([^\s@]*)$/);
+  if (m) {
+    input.value = value.slice(0, value.length - m[2].length - 1) + name + " ";
+  } else {
+    input.value = value + (value.endsWith(" ") || !value ? "" : " ") + "@" + name + " ";
+  }
+  hideMentionPop();
+  input.focus();
+  autoGrow();
+}
+
+/* ── 이벤트 연결 ─────────────────────────────────────── */
+function bindEvents() {
+  $("#themeBtn").addEventListener("click", () => {
+    applyTheme(state.theme === "dark" ? "light" : "dark");
+  });
+  $("#aiBadge").addEventListener("click", openSettings);
+  $("#settingsClose").addEventListener("click", closeSettings);
+  $("#settingsModal").addEventListener("click", (e) => { if (e.target.id === "settingsModal") closeSettings(); });
+
+  $("#navGrid").addEventListener("click", (e) => {
+    const btn = e.target.closest(".nav-item");
+    if (!btn) return;
+    setTab("chat");
+    showView(btn.dataset.view);
+    if (btn.dataset.view === "map") renderMap();
+    if (btn.dataset.view === "dashboard") renderDashboard();
+    if (btn.dataset.view === "calendar") renderCalendar();
+    if (btn.dataset.view === "limits") renderLimits();
+    if (btn.dataset.view === "lotto") renderLotto();
+  });
+  $("#tabbar").addEventListener("click", (e) => {
+    const btn = e.target.closest(".tab-item");
+    if (!btn) return;
+    setTab(btn.dataset.tab);
+  });
+
+  $("#sendBtn").addEventListener("click", sendMessage);
+  const input = $("#composerInput");
+  input.addEventListener("input", () => {
+    autoGrow();
+    const m = input.value.match(/(^|\s)@([^\s@]*)$/);
+    if (m) showMentionPop(m[2]); else hideMentionPop();
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendMessage();
+    }
+    if (e.key === "Escape") hideMentionPop();
+  });
+  input.addEventListener("blur", () => setTimeout(hideMentionPop, 180));
+
+  $("#plusBtn").addEventListener("click", openPlusSheet);
+  $("#sheetBackdrop").addEventListener("click", () => closeSheets());
+  $$("[data-close-sheet]").forEach(b => b.addEventListener("click", () => closeSheets()));
+
+  $("#composerMetaClear").addEventListener("click", () => {
+    if (state.pendingAttachment) {
+      state.pendingAttachment = null;
+      renderComposerMeta();
+      toast("첨부를 뺐어요");
+    } else {
+      setAuthor("me");
+    }
+  });
+
+  $("#chatScroll").addEventListener("scroll", updateChatFade, { passive: true });
+
+  $("#mentionFilter").addEventListener("click", () => {
+    state.mentionOnly = !state.mentionOnly;
+    $("#mentionFilter").classList.toggle("on", state.mentionOnly);
+    renderMessages();
+    scrollChatToBottom();
+  });
+
+  $("#fileInput").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    closeSheets();
+    if (file.size > 300 * 1024) {
+      toast("300KB가 넘어 파일 이름만 첨부할게요", 2800);
+      appendAttachment({ name: file.name, type: file.type });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => appendAttachment({ name: file.name, type: file.type, dataUrl: String(reader.result) });
+    reader.onerror = () => appendAttachment({ name: file.name, type: file.type });
+    reader.readAsDataURL(file);
+    e.target.value = "";
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.view === "meeting") scrollChatToBottom();
+  });
+}
+
+function appendAttachment(attachment) {
+  state.pendingAttachment = attachment;
+  renderComposerMeta();
+  $("#composerInput").focus();
+  toast("전송하면 파일이 함께 올라가요");
+}
+
+/* ── 초기화 ──────────────────────────────────────────── */
+function init() {
+  applyTheme(state.theme === "dark" ? "dark" : "light");
+  initMessages();
+  state.limits = store.get(KEYS.limits, null) || DATA.limits.map(l => Object.assign({}, l));
+  state.channels = store.get(KEYS.channels, null) || DATA.channels.map(c => Object.assign({}, c));
+
+  // 저장된 프로필을 기본 멤버에 반영
+  Object.keys(state.profiles).forEach(id => {
+    const base = memberById(id), p = state.profiles[id];
+    if (base) Object.assign(base, {
+      name: p.name || base.name, role: p.role || base.role,
+      detail: p.detail || base.detail, status: p.status || base.status
+    });
+  });
+
+  renderRoomTabs();
+  renderRoomStatus();
+  renderMessages();
+  setAuthor(state.author === "me" ? "me" : state.author);
+  renderModeBadge();
+  bindEvents();
+  showView("meeting");
+  setTab("chat");
+  scrollChatToBottom();
+
+  const forceLocal = new URLSearchParams(location.search).get("local") === "1";
+  const savedCfg = forceLocal ? null : readSavedConfig();
+  if (forceLocal) state.fb.status = "local";
+  if (savedCfg) {
+    state.fb.config = savedCfg;
+    state.fb.projectId = savedCfg.projectId || "";
+    initFirebase(savedCfg);
+  }
+
+  if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+
+  // 테스트·디버그용 (앱 동작에는 영향 없음)
+  window.AIOffice = {
+    state, showView, setTab, switchRoom, sendMessage, drawLotto, renderMemos,
+    renderMessages, openSettings, parseConfigText, initFirebase, teardownFirebase
+  };
+}
+
+document.addEventListener("DOMContentLoaded", init);

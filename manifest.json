@@ -1,0 +1,25 @@
+{
+  "name": "디지털노마드 AI 오피스",
+  "short_name": "디지털노마드",
+  "description": "디지털노마드 AI 오피스 — 재찬님 전용, 피클·서브폰·Claude·GPT·뮤즈와 지시와 보고를 주고받는 모바일 앱",
+  "id": "./",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "lang": "ko",
+  "dir": "ltr",
+  "theme_color": "#E9ECF2",
+  "background_color": "#E9ECF2",
+  "categories": ["productivity", "business", "utilities"],
+  "icons": [
+    { "src": "./assets/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./assets/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./assets/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "회의실", "short_name": "회의실", "url": "./index.html#meeting", "icons": [{ "src": "./assets/icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "대시보드", "short_name": "대시보드", "url": "./index.html#dashboard", "icons": [{ "src": "./assets/icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}
