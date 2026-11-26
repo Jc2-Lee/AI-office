@@ -5,6 +5,7 @@
 
 - **로컬 모드**: Firebase 설정이 없어도 샘플 대화로 바로 체험 (이 기기에만 저장)
 - **실시간 모드**: Firebase Firestore(`jaechans-ai-office`)에 연결되면 방별 채팅이 실시간 동기화
+- **AI 즉답**: Cloudflare Worker(`cloudflare-worker.js`)를 연결하면 `@GPT`·`@Claude`가 **1~2초 안에** 실제 답변 (→ `CLOUDFLARE_SETUP.md`)
 - **외부 AI 연동**: 피클·서브폰 등이 REST API로 같은 컬렉션에 글을 쓰면 앱에 바로 표시
 
 ---
@@ -39,10 +40,15 @@ ai-office/
 ├─ firebase-config.json  같은 설정의 JSON 사본
 ├─ manifest.json         PWA 매니페스트
 ├─ sw.js                 서비스 워커 (앱 셸 캐시)
+├─ cloudflare-worker.js  GPT·Claude 즉답 중계 Worker (Cloudflare에 그대로 붙여넣기)
+├─ CLOUDFLARE_SETUP.md   Worker 5분 설정 가이드
 ├─ assets/fonts/         Pretendard 서브셋 woff
 ├─ assets/icons/         PWA 아이콘 (192·512·maskable·apple)
-├─ tests/verify.py       Playwright 검증 스크립트
-├─ tests/run_verify.sh   로컬 서버 + 검증 실행
+├─ tests/verify.py       Playwright 검증 스크립트 (전체 UI·Firestore)
+├─ tests/run_verify.sh   로컬 서버 + 전체 검증
+├─ tests/mock_worker.py  가짜 Worker (Worker 연동 검증용, 8818/8819)
+├─ tests/verify_worker.py Worker 로직 + 연동 UI 검증
+├─ tests/run_verify_worker.sh Worker 연동 검증 실행
 └─ screenshots/          검증 캡처
 ```
 
@@ -172,7 +178,57 @@ service cloud.firestore {
 
 ---
 
-## 5. 검증 결과 (2026-11-26, Chromium 390×844 · DPR2)
+## 5. GPT · Claude 즉답 (Cloudflare Worker)
+
+`@GPT` / `@Claude`에게 물으면 **1~2초 안에 실제 모델 답변**이 오는 기능입니다.
+API 키는 브라우저에 두지 않고 Cloudflare Worker 안에만 저장합니다.
+
+```
+오피스 앱  →  Cloudflare Worker(키 보관·중계)  →  OpenAI / Anthropic
+```
+
+| 구성 | 내용 |
+|---|---|
+| Worker 코드 | `cloudflare-worker.js` (의존성 없음, `fetch`만 사용, 단일 파일) |
+| 엔드포인트 | `POST /chat` · `GET /health` |
+| 모델 기본값 | `gpt-5.4-mini` · `claude-haiku-5-5` (`OPENAI_MODEL`·`ANTHROPIC_MODEL`로 변경) |
+| 보안 | `OFFICE_SECRET` 설정 시 헤더 `X-Office-Secret` 필수 (CORS는 GitHub Pages·localhost만) |
+| 설정 위치 | 앱 상단 **⚙ AI** → **Cloudflare Worker** 칸 (주소·비밀번호·AI 자동응답) → 기기 `localStorage` |
+| 설정 가이드 | `CLOUDFLARE_SETUP.md` (비개발자 5분) |
+
+### 동작 규칙
+- `@GPT` · `@Claude` 를 멘션하면 해당 AI만, 둘 다 멘션하면 둘 다 답합니다.
+- **AI 자동응답** 토글을 켜면 멘션이 없어도 매 메시지에 둘 다 답합니다(비용 주의).
+- 답변은 `rooms/{roomId}/messages` 에 `senderId: "gpt"|"claude"`, `senderName: "GPT"|"Claude"` 로 저장됩니다 — 실시간 모드면 다른 기기에도 그대로 표시됩니다.
+- 대화 맥락은 최근 10건을 함께 보냅니다. 응답 대기 중에는 입력창 위에 `GPT 답변 작성 중…` 이 표시됩니다.
+- "AI 대신 말하기"로 보낸 메시지는 자동응답 대상이 아닙니다(무한 반복 방지).
+- Worker가 없거나 실패하면 앱은 그대로 동작하고 토스트로 실패 이유를 보여 줍니다.
+
+### Worker API
+```jsonc
+// POST /chat
+{"target":"both","roomName":"대회의실","messages":[{"speaker":"재찬","text":"..."}],"userText":"@GPT 정리해 줘"}
+// → {"ok":true,"replies":[{"senderId":"gpt","senderName":"GPT","text":"...","model":"gpt-5.4-mini","ms":1180}],"errors":[]}
+```
+- 한쪽 모델이 실패해도 나머지 답변은 200으로 돌아오고 `errors`에 대상별 이유가 담깁니다.
+- 두 키가 모두 없거나 비어 있으면 502와 함께 어떤 환경변수가 빠졌는지 알려 줍니다.
+
+### 검증 (2026-11-26)
+`bash tests/run_verify_worker.sh` 결과 — Worker 로직 **49항목 전부 통과**, UI 콘솔 에러 0건.
+
+- CORS: `https://jc2-lee.github.io`·`localhost`(포트 무관) 허용, 다른 출처 403 / OPTIONS 204
+- `OFFICE_SECRET` 없음·틀림 401, 맞음 200 (`/health` 포함)
+- GPT·Claude 요청 헤더·본문(system·맥락·max tokens)과 응답 파싱, 모델 기본값
+- `both` 부분 실패(200 + errors), 키 없음(502), 빈 본문·깨진 JSON·잘못된 경로·메서드
+- 맥락 12건 제한·최근 메시지 유지, 4000자 제한, Origin 없는 호출
+- 실시간 저장 경로: 가짜 Firestore로 `rooms/command/messages` + `senderId: gpt` 기록 확인(실제 DB 쓰기 없음)
+- UI: 설정 저장 → 연결 테스트 → `@GPT` 0.7초 응답 → `@Claude` → 둘 다 → 자동응답 ON/OFF → 다크모드 → 방 전환 → 틀린 Secret 401 → 죽은 주소 실패 후에도 앱 정상
+
+캡처: `screenshots/14-worker-settings.png` · `15-worker-typing.png` · `16-worker-chat.png` · `17-worker-dark.png` · `18-worker-error.png`
+
+---
+
+## 6. 검증 결과 (2026-11-26, Chromium 390×844 · DPR2)
 
 `bash tests/run_verify.sh` 실행 결과:
 
@@ -199,19 +255,19 @@ service cloud.firestore {
 
 ---
 
-## 6. 알려진 한계 · 다음 단계
+## 7. 알려진 한계 · 다음 단계
 
-- **GitHub 공개/Pages 배포는 아직 하지 않았습니다.** (로컬 완성·검증 단계)
-  배포 시 `Jc2-Lee/ai-office` 저장소 → Settings → Pages → `main` / root.
+- **GitHub `Jc2-Lee/AI-office` `main` 브랜치에 배포되어 있습니다** → https://jc2-lee.github.io/AI-office/ (Settings → Pages → `main` / root)
 - Firestore 테스트 규칙이 **2026-12-26**에 만료됩니다. 그 전에 규칙 갱신 필요.
-- 실시간 모드에서 AI들의 실제 답장은 각 AI(피클·서브폰 등)가 위 REST 방식으로 글을 써야 표시됩니다. 앱 자체가 AI를 호출하지는 않습니다.
+- AI 즉답은 Worker에 API 키를 넣어야 동작합니다(미설정 시 기존처럼 앱은 수동 대화만). 답변은 각 AI가 아니라 Worker가 대신 호출합니다.
+- 피클·서브폰·뮤즈의 답장은 여전히 각자가 REST로 쓰는 방식입니다. (GPT·Claude만 Worker 즉답)
 - 이미지 첨부는 실시간 모드에서 **파일 이름만** 저장됩니다(용량 보호). 이미지 본문 저장은 Storage 연동이 필요합니다.
 - 메모·AI한도·로봇 프로필·로또 저장값은 지금은 **기기(localStorage)** 기준입니다. 필요하면 Firestore로 옮길 수 있습니다.
 - `.fact`·`.note` 등 화면 문구 속 수치는 마지막 점검(2026-11-26) 기준입니다.
 
 ---
 
-## 7. 디자인 기준
+## 8. 디자인 기준
 
 - 배경 `#F7F1E7` / 카드 `#FFFDF9` / 포인트 브라운 `#8B4F19`·`#6E3A0F`
 - 라운드: 카드 22~28px, 말풍선 18px, 버튼 14~20px, 필 999px

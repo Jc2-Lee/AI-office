@@ -17,7 +17,8 @@ const KEYS = {
   memos: "aiOffice.memos.v1",
   lotto: "aiOffice.lotto.v1",
   author: "aiOffice.author",
-  room: "aiOffice.room"
+  room: "aiOffice.room",
+  worker: "aiOffice.worker.v1"
 };
 
 const store = {
@@ -49,7 +50,10 @@ const state = {
   channels: [],
   profiles: store.get(KEYS.profiles, {}),
   memos: store.get(KEYS.memos, []),
-  lotto: store.get(KEYS.lotto, { current: [], saved: [] })
+  lotto: store.get(KEYS.lotto, { current: [], saved: [] }),
+  // Cloudflare Worker(GPT·Claude 즉답) 설정 — 이 기기에만 저장
+  worker: Object.assign({ url: "", secret: "", auto: false }, store.get(KEYS.worker, {}) || {}),
+  aiPendingNames: []
 };
 
 /* ── 유틸 ─────────────────────────────────────────────── */
@@ -299,7 +303,7 @@ function subscribeRoom() {
   }
 }
 
-async function writeFirebaseMessage(msg) {
+async function writeFirebaseMessage(msg, roomId) {
   const db = state.fb.db;
   const fs = window.__aiOfficeFs;
   if (!db || !fs) throw new Error("실시간 DB가 연결되어 있지 않습니다.");
@@ -315,7 +319,7 @@ async function writeFirebaseMessage(msg) {
     payload.attachmentName = msg.attachment.name || "";
     payload.attachmentType = msg.attachment.type || "";
   }
-  await fs.addDoc(fs.collection(db, "rooms", state.room, "messages"), payload);
+  await fs.addDoc(fs.collection(db, "rooms", roomId || state.room, "messages"), payload);
 }
 
 function renderModeBadge() {
@@ -372,12 +376,167 @@ async function sendMessage() {
   sendBtn.disabled = false;
   scrollChatToBottom();
   input.focus();
+  if (!msg.failed) maybeAiReply(msg);
 }
 
-function pushLocalMessage(msg) {
-  if (!Array.isArray(state.messages[state.room])) state.messages[state.room] = [];
-  state.messages[state.room].push(msg);
+function pushLocalMessage(msg, roomId) {
+  const room = roomId || state.room;
+  if (!Array.isArray(state.messages[room])) state.messages[room] = [];
+  state.messages[room].push(msg);
   saveLocalMessages();
+}
+
+/* ── AI 즉답 (Cloudflare Worker → GPT · Claude) ─────────── */
+const AI_NAME = { gpt: "GPT", claude: "Claude" };
+
+function workerConfig() {
+  const w = state.worker || {};
+  return {
+    url: String(w.url || "").trim().replace(/\/+$/, ""),
+    secret: String(w.secret || ""),
+    auto: !!w.auto
+  };
+}
+function workerReady() { return !!workerConfig().url; }
+
+function normalizeWorkerUrl(raw) {
+  let u = String(raw || "").trim();
+  if (!u) return "";
+  if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+  let parsed;
+  try { parsed = new URL(u); } catch (e) {
+    throw new Error("주소 형식이 올바르지 않습니다. 예: https://ai-office.내계정.workers.dev");
+  }
+  if (!/^https?:$/.test(parsed.protocol)) throw new Error("http:// 또는 https:// 주소만 쓸 수 있습니다.");
+  return (parsed.origin + parsed.pathname).replace(/\/+$/, "");
+}
+
+/** 본문에서 @GPT / @Claude 를 찾아 호출 대상을 정합니다. */
+function detectAiTargets(text) {
+  const s = String(text || "");
+  const out = [];
+  if (/@\s*gpt\b/i.test(s)) out.push("gpt");
+  if (/@\s*claude\b/i.test(s)) out.push("claude");
+  return out;
+}
+
+function setAiTyping(names) {
+  const el = $("#aiTyping");
+  if (!el) return;
+  const list = Array.isArray(names) ? names : [];
+  if (!list.length) { el.hidden = true; return; }
+  const label = $("#aiTypingText");
+  if (label) label.textContent = `${list.join(" · ")} 답변 작성 중…`;
+  el.hidden = false;
+}
+
+async function callWorker(target, userText, history, roomId) {
+  const w = workerConfig();
+  if (!w.url) throw new Error("Cloudflare Worker 주소가 설정되지 않았습니다.");
+  const headers = { "Content-Type": "application/json" };
+  if (w.secret) headers["X-Office-Secret"] = w.secret;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 32000);
+  try {
+    const res = await fetch(w.url + "/chat", {
+      method: "POST",
+      headers,
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        target,
+        roomName: roomById(roomId || state.room).name,
+        messages: history,
+        userText
+      })
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* JSON 아님 */ }
+    if (!res.ok) {
+      const perTarget = data && Array.isArray(data.errors)
+        ? data.errors.map(x => `${AI_NAME[x.target] || x.target}: ${x.error}`).join(" / ") : "";
+      throw new Error((data && data.error) || perTarget || `Worker 응답 오류 (HTTP ${res.status})`);
+    }
+    return data || { replies: [], errors: [] };
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error("AI 응답이 32초 안에 오지 않았습니다.");
+    if (e instanceof TypeError) throw new Error("Worker에 닿지 않았습니다. 주소·배포 상태를 확인해 주세요.");
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 내가 보낸 메시지에 @GPT/@Claude 가 있으면(또는 자동응답 ON) Worker로 답을 받아 저장합니다. */
+function maybeAiReply(userMsg) {
+  const w = workerConfig();
+  if (!w.url || !userMsg) return;
+  if (userMsg.senderId !== "me") return; // AI 대신 말하기로 보낸 메시지는 제외
+  const targets = detectAiTargets(userMsg.text);
+  if (!targets.length && !w.auto) return;
+
+  const target = targets.length === 2 ? "both" : (targets[0] || "both");
+  const names = target === "both" ? ["GPT", "Claude"] : [AI_NAME[target]];
+  const roomId = state.room;
+  const history = (state.messages[roomId] || [])
+    .filter(m => m.id !== userMsg.id && !m.failed)
+    .slice(-10)
+    .map(m => ({
+      speaker: m.senderId === "me" ? "재찬" : (m.senderName || AI_NAME[m.senderId] || m.senderId),
+      text: String(m.text || "").slice(0, 400)
+    }))
+    .filter(m => m.text);
+
+  names.forEach(n => { if (!state.aiPendingNames.includes(n)) state.aiPendingNames.push(n); });
+  setAiTyping(state.aiPendingNames);
+
+  callWorker(target, userMsg.text, history, roomId).then(async data => {
+    const replies = Array.isArray(data.replies) ? data.replies : [];
+    const errors = Array.isArray(data.errors) ? data.errors : [];
+    for (const r of replies) {
+      if (!r || !r.text) continue;
+      const senderId = r.senderId || r.target || "gpt";
+      const aiMsg = {
+        id: uid(),
+        senderId,
+        senderName: r.senderName || AI_NAME[senderId] || "AI",
+        text: String(r.text),
+        mentions: [],
+        createdAt: Date.now(),
+        ai: true,
+        latencyMs: r.ms || 0
+      };
+      try {
+        if (state.fb.status === "live" && state.fb.db) {
+          await writeFirebaseMessage(aiMsg, roomId);
+        } else {
+          pushLocalMessage(aiMsg, roomId);
+          if (roomId === state.room) renderMessages();
+        }
+      } catch (e) {
+        console.warn("[AI Office] AI 답변 저장 실패:", e);
+        pushLocalMessage(aiMsg, roomId);
+        if (roomId === state.room) renderMessages();
+        toast("AI 답변을 DB에 못 올렸어요 — 이 기기에만 표시됩니다", 3200);
+      }
+    }
+    if (roomId === state.room) {
+      scrollChatToBottom();
+      requestAnimationFrame(() => scrollChatToBottom());
+    }
+    if (errors.length) {
+      toast(errors.map(e => `${AI_NAME[e.target] || e.target} 응답 실패: ${e.error}`).join(" · "), 5600);
+    } else if (replies.length) {
+      const ms = replies.reduce((a, r) => Math.max(a, r.ms || 0), 0);
+      toast(`${replies.map(r => r.senderName || "AI").join(" · ")} 답변 도착${ms ? ` · ${(ms / 1000).toFixed(1)}초` : ""}`, 1700);
+    }
+  }).catch(e => {
+    toast(`AI 응답 실패 — ${e.message}`, 5600);
+  }).finally(() => {
+    state.aiPendingNames = state.aiPendingNames.filter(n => !names.includes(n));
+    setAiTyping(state.aiPendingNames);
+    // 작성 표시가 사라지며 채팅 영역이 커지므로 다시 맨 아래로
+    if (roomId === state.room) requestAnimationFrame(() => scrollChatToBottom());
+  });
 }
 
 /* ── 회의실 렌더 ─────────────────────────────────────── */
@@ -412,6 +571,7 @@ function renderMessages() {
     if (state.mentionOnly) {
       box.innerHTML = `<div class="chat-empty">아직 멘션된 메시지가 없어요.<br>@all 로 지시를 남겨 보세요.</div>`;
     } else {
+      const workerOn = workerReady();
       box.innerHTML = `
         <div class="chat-welcome">
           <div class="cw-emoji">${r.emoji}</div>
@@ -421,8 +581,9 @@ function renderMessages() {
             <button class="cw-chip" data-quick="@all 오늘 할 일 세 가지로 정리해 줘" type="button">@all 오늘 할 일 정리</button>
             <button class="cw-chip" data-quick="@피클 아침 브리핑 요약해 줘" type="button">@피클 브리핑</button>
             <button class="cw-chip" data-quick="@서브폰 스레드 점검하고 보고해 줘" type="button">@서브폰 스레드 점검</button>
+            ${workerOn ? `<button class="cw-chip" data-quick="@GPT 오늘 할 일 세 가지로 정리해 줘" type="button">@GPT 답받기</button>` : ""}
           </div>
-          <div class="cw-note">${state.fb.status === "live" ? "⚡ 실시간 연결됨" : "📱 로컬 모드 · 이 기기에만 저장"} · rooms/${esc(state.room)}/messages</div>
+          <div class="cw-note">${state.fb.status === "live" ? "⚡ 실시간 연결됨" : "📱 로컬 모드 · 이 기기에만 저장"} · rooms/${esc(state.room)}/messages${workerOn ? " · 🤖 @GPT/@Claude 응답 ON" : ""}</div>
         </div>`;
       $$("[data-quick]", box).forEach(btn => {
         btn.addEventListener("click", () => {
@@ -1079,6 +1240,37 @@ function openSettings() {
       </ol>
       <div style="margin-top:8px">데이터 구조는 <code>rooms/{방}/messages</code> 이고, 외부 AI는 REST로 같은 컬렉션에 쓰면 됩니다. 자세한 예시는 <code>README.md</code>에 있어요.</div>
       <div style="margin-top:8px">※ 테스트 중에는 Firestore 규칙을 열어 두고, 공개 후에는 규칙을 꼭 좁혀 주세요.</div>
+    </div>
+    <div class="settings-sep"></div>
+    <div class="sheet-label">Cloudflare Worker · @GPT / @Claude 즉답</div>
+    <div class="status-box worker-status">
+      <span class="status-dot ${workerReady() ? "live" : ""}"></span>
+      <b>${workerReady() ? "Worker 설정됨" : "미설정 — 선택 사항"}</b>
+      <span>${workerReady() ? esc(hostOf(workerConfig().url)) : "설정하면 1~2초 안에 답해요"}</span>
+    </div>
+    <input class="cfg-input" id="workerUrl" inputmode="url" autocomplete="off" spellcheck="false"
+      placeholder="https://ai-office.내계정.workers.dev" value="${esc(state.worker.url || "")}" aria-label="Cloudflare Worker 주소" />
+    <input class="cfg-input" id="workerSecret" type="password" autocomplete="off" spellcheck="false"
+      placeholder="OFFICE_SECRET (선택 · Worker에 설정한 경우만)" value="${esc(state.worker.secret || "")}" aria-label="Worker 비밀번호" />
+    <label class="switch-row" for="workerAuto">
+      <span><b>AI 자동응답</b><small>@멘션이 없어도 메시지마다 GPT·Claude가 함께 답해요</small></span>
+      <input type="checkbox" id="workerAuto" ${state.worker.auto ? "checked" : ""} />
+      <i class="switch" aria-hidden="true"></i>
+    </label>
+    <div class="cfg-actions">
+      <button class="btn btn-primary" id="workerSave" type="button">저장</button>
+      <button class="btn btn-ghost" id="workerTest" type="button">연결 테스트</button>
+    </div>
+    <div class="cfg-error" id="workerError"></div>
+    <div class="cfg-help">
+      <b style="color:var(--text)">3분 설정 순서</b>
+      <ol>
+        <li>Cloudflare 무료 가입 → <b>Workers &amp; Pages</b> → 새 Worker → <code>cloudflare-worker.js</code> 전체를 붙여넣고 <b>Deploy</b></li>
+        <li>Settings → <b>Variables and Secrets</b> 에 <code>OPENAI_API_KEY</code> · <code>ANTHROPIC_API_KEY</code> 추가(Secret)</li>
+        <li>배포된 <code>*.workers.dev</code> 주소를 위에 넣고 <b>저장</b> → <b>연결 테스트</b></li>
+        <li>회의실에서 <code>@GPT</code> 나 <code>@Claude</code> 로 물어보면 바로 답합니다</li>
+      </ol>
+      <div style="margin-top:8px">API 키는 이 기기에 저장되지 않고 Cloudflare Worker 안에만 있습니다. 자세한 안내는 <code>CLOUDFLARE_SETUP.md</code>.</div>
     </div>`;
   $("#settingsBody").innerHTML = body;
   $("#cfgSave").addEventListener("click", async () => {
@@ -1107,6 +1299,51 @@ function openSettings() {
     $("#cfgError").textContent = "";
     toast("로컬 모드로 전환했어요");
     closeSettings();
+  });
+
+  // ── Cloudflare Worker 설정 저장 / 연결 테스트
+  const workerErr = $("#workerError");
+  $("#workerSave").addEventListener("click", () => {
+    workerErr.textContent = "";
+    try {
+      const url = normalizeWorkerUrl($("#workerUrl").value);
+      state.worker = { url, secret: $("#workerSecret").value.trim(), auto: !!$("#workerAuto").checked };
+      store.set(KEYS.worker, state.worker);
+      closeSettings();
+      if (state.view === "meeting" && state.tab === "chat") renderMessages();
+      toast(url ? "Worker 주소를 저장했어요 · @GPT 로 답을 받아 보세요" : "Worker 설정을 비웠어요", 3000);
+    } catch (e) {
+      workerErr.textContent = e.message;
+    }
+  });
+  $("#workerTest").addEventListener("click", async () => {
+    workerErr.textContent = "";
+    let url = "";
+    try { url = normalizeWorkerUrl($("#workerUrl").value); } catch (e) { workerErr.textContent = e.message; return; }
+    if (!url) { workerErr.textContent = "Worker 주소를 먼저 붙여넣어 주세요."; return; }
+    const secret = $("#workerSecret").value.trim();
+    const btn = $("#workerTest");
+    btn.disabled = true;
+    btn.textContent = "확인 중…";
+    try {
+      const res = await fetch(url + "/health", { headers: secret ? { "X-Office-Secret": secret } : {} });
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* JSON 아님 */ }
+      if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+      const on = [data && data.gpt ? "GPT" : "", data && data.claude ? "Claude" : ""].filter(Boolean);
+      if (!on.length) {
+        workerErr.textContent = "Worker는 연결됐지만 API 키가 없습니다. Variables and Secrets 를 확인해 주세요.";
+      } else {
+        toast(`연결됨 · ${on.join(" · ")} 사용 가능`, 3400);
+      }
+    } catch (e) {
+      workerErr.textContent = /Failed to fetch|Load failed|NetworkError/i.test(e.message)
+        ? "Worker에 닿지 않았습니다. 주소·Deploy 상태를 확인해 주세요."
+        : e.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "연결 테스트";
+    }
   });
   const modal = $("#settingsModal");
   modal.hidden = false;
@@ -1310,7 +1547,8 @@ function init() {
   // 테스트·디버그용 (앱 동작에는 영향 없음)
   window.AIOffice = {
     state, showView, setTab, switchRoom, sendMessage, drawLotto, renderMemos,
-    renderMessages, openSettings, parseConfigText, initFirebase, teardownFirebase
+    renderMessages, openSettings, parseConfigText, initFirebase, teardownFirebase,
+    maybeAiReply, callWorker, detectAiTargets, normalizeWorkerUrl, workerConfig, workerReady
   };
 }
 
