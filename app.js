@@ -746,20 +746,24 @@ function renderMap() {
       <div><div class="page-title">오피스 맵</div><div class="page-sub">누가 어느 방에 있는지 한눈에</div></div>
       <span class="page-chip">${totalOn}명 활동 중</span>
     </div>
+    <div class="map-layout">
     <div class="map-hero">
       <div class="map-hero-top">
         <h3>3F · 디지털노마드</h3>
         <span class="floor-tag">멤버 ${DATA.members.length}</span>
       </div>
       <div class="map-hero-sub">지금 <b>${totalOn}명</b>이 근무 중이에요 · 방을 누르면 바로 입장</div>
-      ${roomsHtml}
+      <div class="map-rooms">${roomsHtml}</div>
       <div class="corridor">CORRIDOR · 복도</div>
       <div class="map-legend">
         <span><i></i>활동 중</span><span><i class="idle"></i>대기</span><span><i class="away"></i>자리 비움</span>
       </div>
     </div>
-    <div class="section-title">멤버 위치 <span class="link">탭해서 입장</span></div>
-    <div class="card">${locations}</div>
+    <div class="map-side">
+      <div class="section-title">멤버 위치 <span class="link">탭해서 입장</span></div>
+      <div class="card">${locations}</div>
+    </div>
+    </div>
     <div class="empty-hint">방 배치는 노션 「AI 협의실」 구성과 같은 6명 기준이에요.</div>`;
 
   $$("[data-open-room]", $("#mapBody")).forEach(el => {
@@ -800,7 +804,7 @@ function renderDashboard() {
   const html = groups.map(g => {
     const items = DATA.dashboard.filter(d => d.group === g.key);
     if (!items.length) return "";
-    return `<div class="section-title">${g.title}</div>${items.map(cardHtml).join("")}`;
+    return `<section class="dash-group"><div class="section-title">${g.title}</div><div class="dash-grid">${items.map(cardHtml).join("")}</div></section>`;
   }).join("");
 
   $("#dashboardBody").innerHTML = `
@@ -811,7 +815,7 @@ function renderDashboard() {
     <div class="kpi-row">
       ${DATA.kpis.map(k => `<div class="kpi ${k.tone}"><div class="kpi-value">${esc(k.value)}<small>${esc(k.unit)}</small></div><div class="kpi-label">${esc(k.label)}</div></div>`).join("")}
     </div>
-    ${html}
+    <div class="dash-groups">${html}</div>
     <div class="empty-hint">수치는 마지막 점검 기준이에요. 새 보고가 오면 갱신해 드릴게요.</div>`;
 }
 
@@ -882,7 +886,7 @@ function renderLimits() {
       <span class="page-chip">직접 수정 가능</span>
     </div>
     <div class="section-title">AI별</div>
-    ${limitRows}
+    <div class="limit-grid">${limitRows}</div>
     <div class="section-title">채널별</div>
     <div class="card">${channelRows}</div>
     <div class="empty-hint">메모 칸을 눌러 고치면 이 기기에 저장돼요.</div>`;
@@ -943,6 +947,7 @@ function renderLotto() {
       <div><div class="page-title">로또</div><div class="page-sub">행운 번호 추천 · 재미로만!</div></div>
       <span class="page-chip">6 / 45</span>
     </div>
+    <div class="lotto-layout">
     <div class="card lotto-card">
       <div class="lotto-title">🍀 오늘의 행운 번호</div>
       <div class="lotto-sub">${cur.length ? "마음에 들면 저장해 두세요" : "버튼을 눌러 번호를 뽑아 보세요"}</div>
@@ -952,8 +957,11 @@ function renderLotto() {
         <button class="btn btn-ghost" id="lottoSaveBtn" type="button">저장</button>
       </div>
     </div>
-    <div class="section-title">저장한 번호 <span class="link">${(state.lotto.saved || []).length}개</span></div>
-    <div class="card">${saved || `<div class="empty-hint">저장한 번호가 아직 없어요.</div>`}</div>
+    <div class="lotto-side">
+      <div class="section-title">저장한 번호 <span class="link">${(state.lotto.saved || []).length}개</span></div>
+      <div class="card">${saved || `<div class="empty-hint">저장한 번호가 아직 없어요.</div>`}</div>
+    </div>
+    </div>
     <div class="empty-hint">번호는 이 기기에만 저장돼요. 구매는 직접 해 주세요!</div>`;
 
   $("#lottoDrawBtn").addEventListener("click", drawLotto);
@@ -1004,7 +1012,7 @@ function renderBots() {
       </div>
       <button class="btn btn-primary" id="callAllBtn" type="button" style="height:34px;padding:0 14px;font-size:12px">@all</button>
     </div>
-    ${cards}
+    <div class="bot-grid">${cards}</div>
     <div class="empty-hint">상태 배지를 누르면 활동중 → 대기 → 자리 비움 순으로 바뀌어요.</div>`;
 
   $$("[data-call]", $("#botsBody")).forEach(btn => {
@@ -1382,10 +1390,11 @@ function closeSheets(instant) {
   const bd = $("#sheetBackdrop");
   bd.classList.remove("show");
   $$(".sheet").forEach(s => s.classList.remove("open"));
-  setTimeout(() => {
-    bd.hidden = true;
-    $$(".sheet").forEach(s => { s.hidden = true; });
-  }, instant ? 0 : 240);
+  // instant 면 바로 숨김 — setTimeout(0)이면 openSheet 가 막 연 새 시트까지 숨겨 ＋ 버튼이 안 열렸음
+  const hideAll = () => { bd.hidden = true; $$(".sheet").forEach(s => { s.hidden = true; }); };
+  clearTimeout(closeSheets.timer);
+  if (instant) hideAll();
+  else closeSheets.timer = setTimeout(hideAll, 240);
 }
 
 /* ── 입력 보조 ───────────────────────────────────────── */
