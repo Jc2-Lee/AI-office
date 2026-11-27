@@ -875,3 +875,104 @@ h1, h2, h3, p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ─────────────────────────────────────────────────────────
+   PC 와이드 레이아웃 (1024px 이상)
+   왼쪽 사이드바(프로필 · 메뉴 · 봇/대화/메모) + 오른쪽 넓은 본문
+   폰 화면은 위 규칙 그대로입니다.
+   ───────────────────────────────────────────────────────── */
+@media (min-width: 1024px) {
+  .app {
+    max-width: none;
+    display: grid;
+    grid-template-columns: 264px minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas:
+      "head  main"
+      "nav   main"
+      "tabs  main";
+    box-shadow: none; border: none;
+  }
+  .app-header { grid-area: head; padding: 22px 18px 14px; flex-direction: column; align-items: stretch; gap: 14px; }
+  .head-actions { justify-content: flex-start; }
+  .ai-badge { flex: 1; justify-content: center; }
+
+  /* 메뉴: 세로 목록 */
+  .nav-grid {
+    grid-area: nav;
+    grid-template-columns: 1fr;
+    gap: 4px; margin: 0 14px; padding: 8px;
+  }
+  .nav-item { justify-content: flex-start; height: 46px; padding: 0 16px; font-size: 15px; }
+
+  /* 봇 · 대화 · 메모: 사이드바 아래쪽 세로 목록 */
+  .tabbar {
+    grid-area: tabs; align-self: end;
+    flex-direction: column; gap: 6px;
+    padding: 14px 14px 22px; background: none;
+  }
+  [data-theme="dark"] .tabbar { background: none; }
+  .tab-item { flex: 0 0 auto; height: 46px; justify-content: flex-start; padding: 0 18px; border-radius: 14px; }
+
+  /* 본문 */
+  .views {
+    grid-area: main;
+    margin: 16px 18px 16px 4px;
+    border-radius: 24px;
+    background: rgba(255, 255, 255, .38);
+    border: 1px solid var(--metal-line);
+    box-shadow: inset 0 1px 0 var(--metal-hi), 0 20px 60px rgba(var(--shadow), .10);
+    overflow: hidden;
+  }
+  [data-theme="dark"] .views { background: rgba(255, 255, 255, .02); }
+  .view-pad {
+    max-width: 1440px; margin: 0 auto;
+    padding: 22px 28px 40px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+    gap: 12px 14px;
+    align-items: start;
+  }
+  /* 한 줄 전체를 쓰는 블록 */
+  .view-pad > .page-head,
+  .view-pad > .kpi-row,
+  .view-pad > .section-title,
+  .view-pad > .empty-hint,
+  .view-pad > .map-hero,
+  .view-pad > .memo-grid,
+  .view-pad > .lotto-card,
+  .view-pad > .bots-call-card,
+  #view-calendar .view-pad > .card,
+  #view-map .view-pad > .card,
+  #view-lotto .view-pad > .card,
+  #view-limits .view-pad > .card:not(.limit-card) { grid-column: 1 / -1; }
+  .view-pad > .section-title { margin: 14px 3px -2px; }
+  .view-pad > .page-head { padding: 0 3px 4px; }
+  .page-title { font-size: 26px; }
+  .page-sub { font-size: 13px; }
+  .dash-card, .limit-card, .bot-card { margin-bottom: 0; height: 100%; }
+  .kpi-row { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+  .memo-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  #view-lotto .view-pad, #view-calendar .view-pad { max-width: 980px; }
+
+  /* 회의실: 화면 꽉 채우기 */
+  .meeting-card { margin: 0; border-radius: 0; border: none; box-shadow: none; background: transparent; }
+  .room-tabs { margin: 16px 24px 0; }
+  .room-status { padding-left: 28px; padding-right: 28px; }
+  .chat-scroll { padding: 18px 28px 8px; }
+  .chat-list { max-width: 1100px; margin: 0 auto; gap: 18px; }
+  .bubble { max-width: min(760px, 100%); font-size: 15.5px; }
+  .message:not(.mine) .msg-body { display: flex; flex-direction: column; align-items: flex-start; }
+  .composer-wrap { width: 100%; max-width: 1156px; margin: 0 auto; padding: 8px 28px 18px; }
+  .chat-welcome { max-width: 640px; margin: 40px auto 0; }
+
+  /* 시트·모달: 화면 가운데 */
+  .sheet { max-width: 560px; bottom: 50%; border-radius: 22px; border-bottom: 1px solid var(--metal-line); transform: translate(-50%, 50%) scale(.96); opacity: 0; pointer-events: none; transition: transform .22s, opacity .22s; }
+  .sheet.open { transform: translate(-50%, 50%); opacity: 1; pointer-events: auto; }
+  .sheet-grip { display: none; }
+  .toast { bottom: 28px; }
+}
+
+@media (min-width: 1440px) {
+  .app { grid-template-columns: 290px minmax(0, 1fr); }
+}

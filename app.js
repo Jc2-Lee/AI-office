@@ -1382,10 +1382,14 @@ function closeSheets(instant) {
   const bd = $("#sheetBackdrop");
   bd.classList.remove("show");
   $$(".sheet").forEach(s => s.classList.remove("open"));
-  setTimeout(() => {
+  const hideAll = () => {
     bd.hidden = true;
     $$(".sheet").forEach(s => { s.hidden = true; });
-  }, instant ? 0 : 240);
+  };
+  // instant 는 바로 숨깁니다. (예전엔 setTimeout 0 이라 openSheet 직후 새 시트까지 숨겨져 ＋ 버튼이 안 열렸음)
+  clearTimeout(closeSheets.timer);
+  if (instant) hideAll();
+  else closeSheets.timer = setTimeout(hideAll, 240);
 }
 
 /* ── 입력 보조 ───────────────────────────────────────── */
