@@ -1,0 +1,17 @@
+rules_version = '2';
+// 디지털노마드 AI 오피스 — Firestore 보안 규칙
+// 테스트 모드(2026-12-26 만료) 대신 이 규칙을 Firebase 콘솔 → Firestore → 규칙 에 붙여넣고 「게시」하세요.
+// 방 메시지만 열고, 본문을 검증하며, 수정·삭제는 막습니다.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /rooms/{room}/messages/{msg} {
+      allow read: if room in ['great', 'command', 'lounge'];
+      allow create: if room in ['great', 'command', 'lounge']
+                    && request.resource.data.text is string
+                    && request.resource.data.text.size() < 4000
+                    && request.resource.data.senderId is string
+                    && request.resource.data.senderId.size() <= 40;
+      allow update, delete: if false;
+    }
+  }
+}
