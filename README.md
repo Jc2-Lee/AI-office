@@ -158,7 +158,8 @@ curl -X POST \
 - 삭제: `DELETE https://firestore.googleapis.com/v1/<문서 name>?key=$KEY`
 
 ### 보안 규칙
-현재는 테스트 모드입니다(2026-12-26 만료).
+현재는 테스트 모드입니다(**2026-12-26 만료** — 만료되면 채팅이 멈춥니다).
+바로 붙여넣을 수 있는 규칙이 저장소 루트 `firestore.rules` 에 있습니다(아래보다 조금 더 엄격: 방 3개만 허용, senderId 검증).
 ```js
 rules_version = '2';
 service cloud.firestore {
@@ -198,6 +199,8 @@ API 키는 브라우저에 두지 않고 Cloudflare Worker 안에만 저장합�
 
 ### 동작 규칙
 - `@GPT` · `@Claude` 를 멘션하면 해당 AI만, 둘 다 멘션하면 둘 다 답합니다.
+- `@` 없이 이름만 불러도 됩니다: `Claude 나와라`, `클로드야`, `지피티 의견 줘`. `@all` 은 GPT·Claude 둘 다 부릅니다.
+- Worker 주소가 없는 기기에서 GPT·Claude를 부르면 "Worker 연결이 필요해요" 토스트로 알려 줍니다(예전에는 아무 반응이 없었음).
 - **AI 자동응답** 토글을 켜면 멘션이 없어도 매 메시지에 둘 다 답합니다(비용 주의).
 - 답변은 `rooms/{roomId}/messages` 에 `senderId: "gpt"|"claude"`, `senderName: "GPT"|"Claude"` 로 저장됩니다 — 실시간 모드면 다른 기기에도 그대로 표시됩니다.
 - 대화 맥락은 최근 10건을 함께 보냅니다. 응답 대기 중에는 입력창 위에 `GPT 답변 작성 중…` 이 표시됩니다.

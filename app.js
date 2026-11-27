@@ -159,7 +159,7 @@ function todayLabel() {
   return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${w}요일`;
 }
 function parseMentions(text) {
-  const names = ["all", "피클", "서브폰", "claude", "gpt", "뮤즈", "나", "대장님"];
+  const names = ["all", "피클", "서브폰", "claude", "클로드", "gpt", "지피티", "뮤즈", "나", "대장님"];
   const found = [];
   String(text || "").replace(/@([가-힣A-Za-z]+)/g, (m, name) => {
     if (names.includes(name.toLowerCase())) found.push(name.toLowerCase());
@@ -412,11 +412,17 @@ function normalizeWorkerUrl(raw) {
 }
 
 /** 본문에서 @GPT / @Claude 를 찾아 호출 대상을 정합니다. */
+// "@Claude", "Claude 나와라", "클로드야", "@GPT", "지피티" 모두 인식합니다. @all 은 둘 다 부릅니다.
+const AI_CALL_PATTERNS = {
+  gpt: /(?:^|[^A-Za-z0-9])(?:gpt|chatgpt|지피티|쥐피티|챗지피티)(?![A-Za-z0-9])/i,
+  claude: /(?:^|[^A-Za-z0-9])(?:claude|클로드)(?![A-Za-z0-9])/i
+};
 function detectAiTargets(text) {
   const s = String(text || "");
+  if (/@\s*(all|모두|전원)(?![A-Za-z0-9가-힣])/i.test(s)) return ["gpt", "claude"];
   const out = [];
-  if (/@\s*gpt\b/i.test(s)) out.push("gpt");
-  if (/@\s*claude\b/i.test(s)) out.push("claude");
+  if (AI_CALL_PATTERNS.gpt.test(s)) out.push("gpt");
+  if (AI_CALL_PATTERNS.claude.test(s)) out.push("claude");
   return out;
 }
 
@@ -469,9 +475,16 @@ async function callWorker(target, userText, history, roomId) {
 /** 내가 보낸 메시지에 @GPT/@Claude 가 있으면(또는 자동응답 ON) Worker로 답을 받아 저장합니다. */
 function maybeAiReply(userMsg) {
   const w = workerConfig();
-  if (!w.url || !userMsg) return;
+  if (!userMsg) return;
   if (userMsg.senderId !== "me") return; // AI 대신 말하기로 보낸 메시지는 제외
   const targets = detectAiTargets(userMsg.text);
+  if (!w.url) {
+    // 예전에는 여기서 조용히 끝나서 "불러도 대답이 없는" 것처럼 보였습니다.
+    if (targets.length && !/@\s*(all|모두|전원)/i.test(userMsg.text)) {
+      toast(`${targets.map(t => AI_NAME[t]).join(" · ")} 즉답은 Worker 연결이 필요해요 — ⚙ AI 맨 아래에 Worker 주소를 넣어 주세요`, 5200);
+    }
+    return;
+  }
   if (!targets.length && !w.auto) return;
 
   const target = targets.length === 2 ? "both" : (targets[0] || "both");
@@ -631,7 +644,7 @@ function renderMessages() {
 }
 
 function highlightMentions(safeText) {
-  return safeText.replace(/@(all|피클|서브폰|Claude|GPT|뮤즈|나|대장님)/gi, m => `<span class="mention">${m}</span>`);
+  return safeText.replace(/@(all|피클|서브폰|Claude|클로드|GPT|지피티|뮤즈|나|대장님)/gi, m => `<span class="mention">${m}</span>`);
 }
 
 function scrollChatToBottom(smooth) {

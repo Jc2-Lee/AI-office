@@ -151,7 +151,7 @@ https://ai-office.<내계정>.workers.dev/health
 | `model not found` / `does not exist` | `OPENAI_MODEL`·`ANTHROPIC_MODEL` 값 오타 | 변수를 지우면 기본값으로 돌아갑니다 |
 | `Unsupported parameter` | 모델이 그 파라미터를 거부 | Worker가 자동으로 한 번 더 시도합니다. 계속되면 `OPENAI_MODEL` 값을 확인하세요 |
 | 답이 5초 넘게 걸림 | 모델이 무거움 / 대화가 김 | `OPENAI_MODEL=gpt-5.4-nano`, `ANTHROPIC_MODEL=claude-haiku-5-5` 로 가볍게 |
-| 앱에 설정 칸이 안 보임 | 이전 버전이 캐시됨 | 앱 새로고침 1~2회(서비스워커 캐시 v1.3.0부터 반영) |
+| 앱에 설정 칸이 안 보임 | 이전 버전이 캐시됨 | 앱 새로고침 1~2회(서비스워커 캐시 v1.4.0부터 반영) |
 
 Worker 자체 로그는 Cloudflare 대시보드 → 해당 Worker → **Logs** 에서 볼 수 있습니다.
 
