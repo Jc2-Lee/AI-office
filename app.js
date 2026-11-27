@@ -481,7 +481,7 @@ function maybeAiReply(userMsg) {
   if (!w.url) {
     // 예전에는 여기서 조용히 끝나서 "불러도 대답이 없는" 것처럼 보였습니다.
     if (targets.length && !/@\s*(all|모두|전원)/i.test(userMsg.text)) {
-      toast(`${targets.map(t => AI_NAME[t]).join(" · ")} 즉답은 Worker 연결이 필요해요 — ⚙ AI 맨 아래에 Worker 주소를 넣어 주세요`, 5200);
+      toast(`${targets.map(t => AI_NAME[t]).join(" · ")} 호출됨 · PC 감시기가 켜져 있으면 1분 안에 답해요`, 3600);
     }
     return;
   }

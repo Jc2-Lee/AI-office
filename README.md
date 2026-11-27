@@ -203,7 +203,7 @@ API 키는 브라우저에 두지 않고 Cloudflare Worker 안에만 저장합�
 ### 동작 규칙
 - `@GPT` · `@Claude` 를 멘션하면 해당 AI만, 둘 다 멘션하면 둘 다 답합니다.
 - `@` 없이 이름만 불러도 됩니다: `Claude 나와라`, `클로드야`, `지피티 의견 줘`. `@all` 은 GPT·Claude 둘 다 부릅니다.
-- Worker 주소가 없는 기기에서 GPT·Claude를 부르면 "Worker 연결이 필요해요" 토스트로 알려 줍니다(예전에는 아무 반응이 없었음).
+- Worker 주소가 없는 기기에서 GPT·Claude를 부르면 "PC 감시기가 켜져 있으면 1분 안에 답해요" 토스트가 뜹니다(pc-watcher 사용 시).
 - **AI 자동응답** 토글을 켜면 멘션이 없어도 매 메시지에 둘 다 답합니다(비용 주의).
 - 답변은 `rooms/{roomId}/messages` 에 `senderId: "gpt"|"claude"`, `senderName: "GPT"|"Claude"` 로 저장됩니다 — 실시간 모드면 다른 기기에도 그대로 표시됩니다.
 - 대화 맥락은 최근 10건을 함께 보냅니다. 응답 대기 중에는 입력창 위에 `GPT 답변 작성 중…` 이 표시됩니다.
