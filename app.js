@@ -1390,10 +1390,11 @@ function closeSheets(instant) {
   const bd = $("#sheetBackdrop");
   bd.classList.remove("show");
   $$(".sheet").forEach(s => s.classList.remove("open"));
-  setTimeout(() => {
-    bd.hidden = true;
-    $$(".sheet").forEach(s => { s.hidden = true; });
-  }, instant ? 0 : 240);
+  // instant 면 바로 숨김 — setTimeout(0)이면 openSheet 가 막 연 새 시트까지 숨겨 ＋ 버튼이 안 열렸음
+  const hideAll = () => { bd.hidden = true; $$(".sheet").forEach(s => { s.hidden = true; }); };
+  clearTimeout(closeSheets.timer);
+  if (instant) hideAll();
+  else closeSheets.timer = setTimeout(hideAll, 240);
 }
 
 /* ── 입력 보조 ───────────────────────────────────────── */
