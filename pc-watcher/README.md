@@ -3,7 +3,16 @@
 PC에 로그인된 **Claude Code**(`claude`)·**Codex CLI**(`codex`) 구독으로 대회의실에 답합니다.
 API 키·Cloudflare 필요 없음. 대신 **PC가 켜져 있고 이 창이 열려 있는 동안만** 답합니다.
 
-## 켜는 법 (3단계)
+## 제일 쉬운 방법 · 한 줄 설치 (Windows, PC 켜면 자동 실행)
+PowerShell 을 열고 아래 한 줄을 붙여넣으세요.
+```
+irm https://raw.githubusercontent.com/Jc2-Lee/AI-office/main/pc-watcher/install-windows.ps1 | iex
+```
+감시기를 `%USERPROFILE%\ai-office-watcher` 에 받고, **시작프로그램에 등록**하고, 지금 바로 창 없이 실행합니다.
+이후로는 PC만 켜지면 알아서 돌아갑니다. 기록은 같은 폴더의 `watch.log`.
+끄려면 `Win+R → shell:startup` 에서 `ai-office-watcher.vbs` 삭제 후 재부팅(또는 작업 관리자에서 node 종료).
+
+## 직접 켜는 법 (3단계)
 1. Node.js 18 이상 설치 (`node -v` 로 확인)
 2. 터미널에서 `claude` 또는 `codex` 가 로그인된 상태인지 확인 (한 번 실행해 보면 됨)
 3. 이 저장소를 받은 뒤
