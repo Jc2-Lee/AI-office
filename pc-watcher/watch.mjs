@@ -20,7 +20,7 @@
  *    DRY_RUN=1                  답을 만들기만 하고 방에는 올리지 않음
  */
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -181,6 +181,18 @@ function tidy(text) {
 }
 
 /* ── 메인 루프 ───────────────────────────────────────── */
+// 이미 감시기가 돌고 있으면 두 번째 실행은 종료 (자동 실행 + 수동 실행 겹침 방지)
+const LOCK = join(HERE, "watch.lock");
+try {
+  const pid = Number(readFileSync(LOCK, "utf8"));
+  if (pid && pid !== process.pid) {
+    try { process.kill(pid, 0); console.log(`이미 감시기가 실행 중입니다 (PID ${pid}). 이 창은 닫아도 됩니다.`); process.exit(0); }
+    catch (e) { /* 죽은 프로세스의 잠금 파일 → 무시 */ }
+  }
+} catch (e) { /* 잠금 파일 없음 */ }
+writeFileSync(LOCK, String(process.pid));
+process.on("exit", () => { try { if (Number(readFileSync(LOCK, "utf8")) === process.pid) unlinkSync(LOCK); } catch (e) {} });
+
 const state = loadState();
 // 지난번에 작성 도중 꺼졌던 항목은 다시 시도
 for (const k of Object.keys(state.answered)) if (state.answered[k] === "working") delete state.answered[k];

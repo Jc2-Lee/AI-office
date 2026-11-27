@@ -3,3 +3,4 @@ screenshots/
 firebase-config.json
 firebase-setup-notes.md
 pc-watcher/answered.json
+pc-watcher/watch.lock
