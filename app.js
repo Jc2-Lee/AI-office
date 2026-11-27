@@ -53,7 +53,10 @@ const state = {
   lotto: store.get(KEYS.lotto, { current: [], saved: [] }),
   // Cloudflare Worker(GPT·Claude 즉답) 설정 — 이 기기에만 저장
   worker: Object.assign({ url: "", secret: "", auto: false }, store.get(KEYS.worker, {}) || {}),
-  aiPendingNames: []
+  aiPendingNames: [],
+  // 실시간 모드에서 멤버별 마지막 발언 { id: { at, room } }
+  presence: null,
+  presenceUnsubs: []
 };
 
 /* ── 유틸 ─────────────────────────────────────────────── */
@@ -80,7 +83,30 @@ function memberById(id) { return DATA.members.find(m => m.id === id) || null; }
 function profileOf(id) {
   const base = memberById(id);
   if (!base) return null;
-  return Object.assign({}, base, state.profiles[id] || {});
+  const p = Object.assign({}, base, state.profiles[id] || {});
+  // 실시간 모드: 상태·마지막 활동·위치를 실제 마지막 발언 기준으로 계산
+  if (state.fb && state.fb.status === "live" && state.presence) {
+    const pr = state.presence[id];
+    if (pr) {
+      const min = (Date.now() - pr.at) / 60000;
+      p.status = min <= 15 ? "online" : min <= 120 ? "idle" : "away";
+      p.lastSeen = agoText(pr.at);
+      if (roomById(pr.room)) p.room = pr.room;
+    } else if (id !== "me") {
+      p.status = "away";
+      p.lastSeen = "최근 발언 없음";
+    }
+  }
+  return p;
+}
+function agoText(t) {
+  const min = Math.floor((Date.now() - t) / 60000);
+  if (min < 1) return "방금";
+  if (min < 60) return `${min}분 전`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `${h}시간 전`;
+  const d = new Date(t);
+  return `${d.getMonth() + 1}/${d.getDate()} 마지막 발언`;
 }
 function toast(msg, ms = 2200) {
   const el = $("#toast");
@@ -231,6 +257,7 @@ async function initFirebase(config) {
     state.messages[state.room] = [];
     renderMessages();
     subscribeRoom();
+    subscribePresence();
     renderModeBadge();
     return true;
   } catch (e) {
@@ -246,12 +273,60 @@ async function initFirebase(config) {
 function teardownFirebase() {
   if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} }
   state.fb.unsub = null;
+  state.presenceUnsubs.forEach(u => { try { u(); } catch (e) {} });
+  state.presenceUnsubs = [];
+  state.presence = null;
   state.fb.db = null;
   state.fb.app = null;
   state.fb.status = "local";
   state.fb.error = "";
   renderModeBadge();
 }
+
+/* 멤버 현황: 세 방의 최근 메시지를 구독해 멤버별 마지막 발언 시각·방을 모읍니다 */
+function subscribePresence() {
+  const db = state.fb.db;
+  const fs = window.__aiOfficeFs;
+  if (!db || !fs) return;
+  state.presenceUnsubs.forEach(u => { try { u(); } catch (e) {} });
+  state.presenceUnsubs = [];
+  state.presence = {};
+  const perRoom = {};
+  const merge = () => {
+    const out = {};
+    Object.keys(perRoom).forEach(room => {
+      Object.entries(perRoom[room]).forEach(([id, at]) => {
+        if (!out[id] || at > out[id].at) out[id] = { at, room };
+      });
+    });
+    state.presence = out;
+    refreshPresenceViews();
+  };
+  DATA.rooms.forEach(r => {
+    try {
+      const q = fs.query(fs.collection(db, "rooms", r.id, "messages"), fs.orderBy("createdAt", "desc"), fs.limit(60));
+      const un = fs.onSnapshot(q, snap => {
+        const last = {};
+        snap.docs.forEach(doc => {
+          const d = doc.data() || {};
+          const at = d.createdAt && typeof d.createdAt.toMillis === "function" ? d.createdAt.toMillis() : (d.clientCreatedAt || 0);
+          const id = d.senderId;
+          if (id && at && (!last[id] || at > last[id])) last[id] = at;
+        });
+        perRoom[r.id] = last;
+        merge();
+      }, err => console.warn("[AI Office] presence error:", r.id, err));
+      state.presenceUnsubs.push(un);
+    } catch (e) { console.warn("[AI Office] presence subscribe failed:", e); }
+  });
+}
+function refreshPresenceViews() {
+  renderRoomStatus();
+  if (state.view === "map") renderMap();
+  if (state.view === "bots") renderBots();
+}
+// "n분 전" 표시가 흘러가도록 1분마다 다시 그림
+setInterval(() => { if (state.presence) refreshPresenceViews(); }, 60000);
 
 function subscribeRoom() {
   const db = state.fb.db;
@@ -567,10 +642,13 @@ function renderRoomTabs() {
   });
 }
 
+function onlineCount(r) {
+  return (r.members || []).filter(id => { const p = profileOf(id); return p && p.status === "online"; }).length;
+}
 function renderRoomStatus() {
   const r = roomById(state.room);
   $("#roomStatusIcon").textContent = r.emoji;
-  $("#roomStatusText").innerHTML = `${esc(r.desc)} · <b>ON ${r.on}명</b>`;
+  $("#roomStatusText").innerHTML = `${esc(r.desc)} · <b>ON ${state.presence ? onlineCount(r) : r.on}명</b>`;
 }
 
 function renderMessages() {
@@ -709,7 +787,7 @@ function setTab(tab) {
 
 /* ── 맵 ──────────────────────────────────────────────── */
 function renderMap() {
-  const totalOn = DATA.members.filter(m => m.status === "online").length;
+  const totalOn = DATA.members.filter(m => profileOf(m.id).status === "online").length;
   const roomsHtml = DATA.rooms.map(r => {
     const seats = (r.members || []).map(id => {
       const p = profileOf(id); if (!p) return "";
@@ -720,7 +798,7 @@ function renderMap() {
         <div class="map-room-head">
           <span class="map-room-name">${r.emoji} ${esc(r.name)}</span>
           <span class="map-room-desc">${esc(r.desc)}</span>
-          <span class="on-badge">ON ${r.on}</span>
+          <span class="on-badge">ON ${state.presence ? onlineCount(r) : r.on}</span>
         </div>
         <div class="seats">${seats}</div>
       </button>`;
@@ -988,7 +1066,7 @@ function renderBots() {
             <div class="bot-name">${esc(p.name)} ${p.id === "me" ? "" : `<span class="msg-badge">${esc(p.badge || "AI")}</span>`}</div>
             <div class="bot-role">${esc(p.role)}</div>
           </div>
-          <button class="bot-status ${p.status}" data-cycle-status="${p.id}" type="button" title="상태 바꾸기"><i></i>${st}</button>
+          <button class="bot-status ${p.status}" data-cycle-status="${p.id}" type="button" title="${state.presence ? "실시간: 실제 마지막 발언 기준" : "상태 바꾸기"}"><i></i>${st}</button>
         </div>
         <div class="bot-desc">${esc(p.detail || "")}</div>
         <div class="bot-chips">${(p.channels || []).map(c => `<span class="bot-chip">${esc(c)}</span>`).join("")}</div>
@@ -1013,7 +1091,7 @@ function renderBots() {
       <button class="btn btn-primary" id="callAllBtn" type="button" style="height:34px;padding:0 14px;font-size:12px">@all</button>
     </div>
     <div class="bot-grid">${cards}</div>
-    <div class="empty-hint">상태 배지를 누르면 활동중 → 대기 → 자리 비움 순으로 바뀌어요.</div>`;
+    <div class="empty-hint">${state.presence ? "상태는 실제 마지막 발언 기준이에요 · 15분 안 활동 중, 2시간 안 대기, 그 뒤 자리 비움" : "상태 배지를 누르면 활동중 → 대기 → 자리 비움 순으로 바뀌어요."}</div>`;
 
   $$("[data-call]", $("#botsBody")).forEach(btn => {
     btn.addEventListener("click", () => {
@@ -1032,6 +1110,7 @@ function renderBots() {
   });
   $$("[data-cycle-status]", $("#botsBody")).forEach(btn => {
     btn.addEventListener("click", () => {
+      if (state.presence) { toast("실시간 모드에선 실제 발언 기준으로 표시돼요"); return; }
       const id = btn.dataset.cycleStatus;
       const p = profileOf(id);
       const next = p.status === "online" ? "idle" : p.status === "idle" ? "away" : "online";
