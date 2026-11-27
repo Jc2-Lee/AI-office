@@ -181,6 +181,9 @@ service cloud.firestore {
 
 ## 5. GPT · Claude 즉답 (Cloudflare Worker)
 
+> API 요금 없이 **구독 중인 Claude Code / Codex CLI** 로 답하게 하려면 → [`pc-watcher/`](pc-watcher/README.md) (PC 켜둔 동안, 60초 주기)
+
+
 `@GPT` / `@Claude`에게 물으면 **1~2초 안에 실제 모델 답변**이 오는 기능입니다.
 API 키는 브라우저에 두지 않고 Cloudflare Worker 안에만 저장합니다.
 
