@@ -80,7 +80,18 @@ function memberById(id) { return DATA.members.find(m => m.id === id) || null; }
 function profileOf(id) {
   const base = memberById(id);
   if (!base) return null;
-  return Object.assign({}, base, state.profiles[id] || {});
+  const p = Object.assign({}, base, state.profiles[id] || {});
+  // 실시간 모드: 방에 마지막으로 글 쓴 시각으로 상태를 계산합니다.
+  const pr = state.presence && state.presence[id];
+  if (pr) Object.assign(p, presenceOf(pr.at), { room: pr.room });
+  else if (state.presence && state.fb && state.fb.status === "live") Object.assign(p, { status: "away", lastSeen: "기록 없음" });
+  return p;
+}
+function presenceOf(at) {
+  const min = Math.max(0, Math.round((Date.now() - at) / 60000));
+  const lastSeen = min < 1 ? "방금" : min < 60 ? `${min}분 전` : min < 1440 ? `${Math.round(min / 60)}시간 전` : `${Math.round(min / 1440)}일 전`;
+  const status = min < 15 ? "online" : min < 180 ? "idle" : "away";
+  return { status, lastSeen };
 }
 function toast(msg, ms = 2200) {
   const el = $("#toast");
@@ -232,6 +243,7 @@ async function initFirebase(config) {
     renderMessages();
     subscribeRoom();
     subscribeOffice();
+    subscribePresence();
     renderModeBadge();
     return true;
   } catch (e) {
@@ -618,6 +630,43 @@ function subscribeOffice() {
     state.office[name] = snap.exists() ? snap.data() : null;
     applyOffice();
   }, err => console.warn("[AI Office] office/" + name + " 구독 실패:", err)));
+}
+/* 멤버 현황: 각 방의 최근 메시지로 "활동 중 · N분 전" 을 계산 (맵 · 봇 화면) */
+state.presence = null;
+state.presenceRooms = {};
+function rebuildPresence() {
+  const pres = {};
+  Object.entries(state.presenceRooms).forEach(([room, list]) => {
+    list.forEach(m => {
+      if (!pres[m.senderId] || pres[m.senderId].at < m.at) pres[m.senderId] = { at: m.at, room };
+    });
+  });
+  state.presence = pres;
+  DATA.rooms.forEach(r => {
+    const list = state.presenceRooms[r.id] || [];
+    r.on = new Set(list.filter(m => Date.now() - m.at < 24 * 3600000).map(m => m.senderId)).size;
+  });
+  if (state.view === "map") renderMap();
+  if (state.view === "bots") renderBots();
+  if (state.view === "meeting") renderRoomStatus();
+}
+function subscribePresence() {
+  const db = state.fb.db, fs = window.__aiOfficeFs;
+  if (!db || !fs) return;
+  (state.presenceUnsubs || []).forEach(u => { try { u(); } catch (e) {} });
+  state.presenceUnsubs = DATA.rooms.map(r => {
+    const q = fs.query(fs.collection(db, "rooms", r.id, "messages"), fs.orderBy("createdAt", "desc"), fs.limit(60));
+    return fs.onSnapshot(q, snap => {
+      state.presenceRooms[r.id] = snap.docs.map(d => {
+        const x = d.data() || {};
+        const at = x.createdAt && typeof x.createdAt.toMillis === "function" ? x.createdAt.toMillis() : (x.clientCreatedAt || 0);
+        return { senderId: x.senderId || "", at };
+      }).filter(m => m.senderId && m.at);
+      rebuildPresence();
+    }, err => console.warn("[AI Office] 현황 구독 실패:", err));
+  });
+  clearInterval(state.presenceTimer);
+  state.presenceTimer = setInterval(() => { if (state.presence) rebuildPresence(); }, 60000);
 }
 async function writeOfficeField(doc, id, obj) {
   const db = state.fb.db, fs = window.__aiOfficeFs;
