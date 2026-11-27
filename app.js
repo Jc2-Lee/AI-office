@@ -231,6 +231,7 @@ async function initFirebase(config) {
     state.messages[state.room] = [];
     renderMessages();
     subscribeRoom();
+    subscribeOffice();
     renderModeBadge();
     return true;
   } catch (e) {
@@ -552,6 +553,80 @@ function maybeAiReply(userMsg) {
   });
 }
 
+/* ── 실시간 오피스 데이터 (대시보드 · AI한도 · 채널 · 캘린더) ──────────
+   Firestore 문서 office/{dashboard|limits|channels|calendar} 의 필드 하나 = 항목 하나.
+   · 필드 이름 = 항목 id (예: kmong, claude), 값 = 바꿀 내용만 담은 JSON 문자열
+     예) office/limits 의 claude 필드 = '{"used":72,"note":"오후 3시 리셋"}'
+   · 특수 필드: _kpis(대시보드 숫자 카드 배열 JSON), _chip(오른쪽 위 칩 글자),
+     _days(캘린더 전체 배열 JSON), _updatedBy, _updatedAt
+   · 값이 "null" 이면 그 항목을 숨깁니다.
+   AI는 PATCH ...?updateMask.fieldPaths=<id> 로 자기 항목만 바꿀 수 있어 서로 덮어쓰지 않습니다. */
+const OFFICE_DOCS = ["dashboard", "limits", "channels", "calendar"];
+const BASE = {
+  dashboard: DATA.dashboard.map(d => Object.assign({}, d)),
+  kpis: DATA.kpis.map(k => Object.assign({}, k)),
+  calendar: DATA.calendar
+};
+state.office = { dashboard: null, limits: null, channels: null, calendar: null, unsubs: [] };
+
+function parseJsonField(v) {
+  if (v == null) return undefined;
+  if (typeof v !== "string") return v;
+  try { return JSON.parse(v); } catch (e) { return undefined; }
+}
+function mergeById(base, fields) {
+  const out = base.map(x => Object.assign({}, x));
+  if (!fields) return out;
+  Object.keys(fields).forEach(key => {
+    if (key.startsWith("_")) return;
+    const val = parseJsonField(fields[key]);
+    const i = out.findIndex(x => x.id === key);
+    if (val === null) { if (i >= 0) out.splice(i, 1); return; }
+    if (!val || typeof val !== "object") return;
+    if (i >= 0) out[i] = Object.assign(out[i], val, { id: key });
+    else out.push(Object.assign({ id: key }, val));
+  });
+  return out;
+}
+function officeStamp(doc) {
+  const f = state.office[doc];
+  if (!f || !f._updatedAt) return "";
+  const t = f._updatedAt && typeof f._updatedAt.toDate === "function" ? f._updatedAt.toDate() : new Date(f._updatedAt);
+  if (isNaN(t)) return "";
+  const p = n => String(n).padStart(2, "0");
+  return ` · 🔄 ${p(t.getMonth() + 1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}${f._updatedBy ? " " + esc(f._updatedBy) : ""}`;
+}
+function applyOffice() {
+  const o = state.office;
+  DATA.dashboard = mergeById(BASE.dashboard, o.dashboard);
+  const k = o.dashboard && parseJsonField(o.dashboard._kpis);
+  DATA.kpis = Array.isArray(k) ? k : BASE.kpis;
+  const days = o.calendar && parseJsonField(o.calendar._days);
+  DATA.calendar = Array.isArray(days) ? days : BASE.calendar;
+  const localLimits = store.get(KEYS.limits, null) || DATA.limits;
+  state.limits = mergeById(o.limits ? DATA.limits : localLimits, o.limits);
+  state.channels = mergeById(DATA.channels, o.channels);
+  if (state.view === "dashboard") renderDashboard();
+  if (state.view === "limits") renderLimits();
+  if (state.view === "calendar") renderCalendar();
+}
+function subscribeOffice() {
+  const db = state.fb.db, fs = window.__aiOfficeFs;
+  if (!db || !fs) return;
+  state.office.unsubs.forEach(u => { try { u(); } catch (e) {} });
+  state.office.unsubs = OFFICE_DOCS.map(name => fs.onSnapshot(fs.doc(db, "office", name), snap => {
+    state.office[name] = snap.exists() ? snap.data() : null;
+    applyOffice();
+  }, err => console.warn("[AI Office] office/" + name + " 구독 실패:", err)));
+}
+async function writeOfficeField(doc, id, obj) {
+  const db = state.fb.db, fs = window.__aiOfficeFs;
+  if (!db || !fs) throw new Error("실시간 DB가 연결되어 있지 않습니다.");
+  await fs.setDoc(fs.doc(db, "office", doc), {
+    [id]: JSON.stringify(obj), _updatedBy: "재찬", _updatedAt: fs.serverTimestamp()
+  }, { merge: true });
+}
+
 /* ── 회의실 렌더 ─────────────────────────────────────── */
 function roomById(id) { return DATA.rooms.find(r => r.id === id) || DATA.rooms[0]; }
 
@@ -796,9 +871,9 @@ function renderDashboard() {
         <span class="status-pill tone-${d.tone}">${esc(d.status)}</span>
       </div>
       <div class="facts">
-        ${d.facts.map(f => `<div class="fact"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("")}
+        ${(d.facts || []).map(f => `<div class="fact"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("")}
       </div>
-      <div class="dash-note">💡 ${esc(d.note)}</div>
+      ${d.note ? `<div class="dash-note">💡 ${esc(d.note)}</div>` : ""}
     </div>`;
 
   const html = groups.map(g => {
@@ -809,14 +884,14 @@ function renderDashboard() {
 
   $("#dashboardBody").innerHTML = `
     <div class="page-head">
-      <div><div class="page-title">대시보드</div><div class="page-sub">${todayLabel()} · 재찬님</div></div>
-      <span class="page-chip">오늘 점검 3건</span>
+      <div><div class="page-title">대시보드</div><div class="page-sub">${todayLabel()} · 재찬님${officeStamp("dashboard")}</div></div>
+      <span class="page-chip">${esc((state.office.dashboard && state.office.dashboard._chip) || (state.fb.status === "live" ? "실시간" : "기본값"))}</span>
     </div>
     <div class="kpi-row">
       ${DATA.kpis.map(k => `<div class="kpi ${k.tone}"><div class="kpi-value">${esc(k.value)}<small>${esc(k.unit)}</small></div><div class="kpi-label">${esc(k.label)}</div></div>`).join("")}
     </div>
     <div class="dash-groups">${html}</div>
-    <div class="empty-hint">수치는 마지막 점검 기준이에요. 새 보고가 오면 갱신해 드릴게요.</div>`;
+    <div class="empty-hint">${state.office.dashboard ? "피클·Claude 등이 office/dashboard 에 올린 최신 값이에요." : "아직 AI가 올린 값이 없어 기본값을 보여 줘요. 회의실에서 \"대시보드 갱신해\"라고 지시하세요."}</div>`;
 }
 
 /* ── 캘린더 ──────────────────────────────────────────── */
@@ -840,7 +915,7 @@ function renderCalendar() {
 
   $("#calendarBody").innerHTML = `
     <div class="page-head">
-      <div><div class="cal-month">11월 <small>2026</small></div><div class="page-sub">주요 일정 · 마감일 타임라인</div></div>
+      <div><div class="cal-month">11월 <small>2026</small></div><div class="page-sub">주요 일정 · 마감일 타임라인${officeStamp("calendar")}</div></div>
       <span class="page-chip">D-5 공모전</span>
     </div>
     <div class="card" style="padding:14px 13px 2px">
@@ -882,21 +957,26 @@ function renderLimits() {
 
   $("#limitsBody").innerHTML = `
     <div class="page-head">
-      <div><div class="page-title">AI 한도</div><div class="page-sub">AI별 사용량 · 채널별 주의 메모</div></div>
-      <span class="page-chip">직접 수정 가능</span>
+      <div><div class="page-title">AI 한도</div><div class="page-sub">AI별 사용량 · 채널별 주의 메모${officeStamp("limits")}</div></div>
+      <span class="page-chip">${state.fb.status === "live" ? "실시간 · 수정 가능" : "직접 수정 가능"}</span>
     </div>
     <div class="section-title">AI별</div>
     <div class="limit-grid">${limitRows}</div>
     <div class="section-title">채널별</div>
     <div class="card">${channelRows}</div>
-    <div class="empty-hint">메모 칸을 눌러 고치면 이 기기에 저장돼요.</div>`;
+    <div class="empty-hint">${state.fb.status === "live" ? "메모 칸을 고치면 폰·PC 모두에 반영돼요. %는 각 AI가 office/limits 에 보고하면 바뀌어요." : "메모 칸을 눌러 고치면 이 기기에 저장돼요."}</div>`;
 
   $$("[data-limit-note]", $("#limitsBody")).forEach(el => {
     el.addEventListener("change", () => {
       const l = state.limits.find(x => x.id === el.dataset.limitNote);
       if (l) l.note = el.value.trim();
       store.set(KEYS.limits, state.limits);
-      toast("메모를 저장했어요");
+      if (l && state.fb.status === "live") {
+        const prev = parseJsonField(state.office.limits && state.office.limits[l.id]) || {};
+        writeOfficeField("limits", l.id, Object.assign({}, prev, { note: l.note }))
+          .then(() => toast("메모를 저장했어요 · 모든 기기에 반영"))
+          .catch(e => toast("DB 저장 실패 — 이 기기에만 저장됐어요", 3000));
+      } else toast("메모를 저장했어요");
     });
   });
 }

@@ -20,7 +20,8 @@
  *    DRY_RUN=1                  답을 만들기만 하고 방에는 올리지 않음
  */
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, unlinkSync, readdirSync, statSync, openSync, readSync, closeSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -244,11 +245,124 @@ async function tick() {
   }
 }
 
+/* ── AI 한도 보고 (office/limits) ─────────────────────────
+   · GPT: Codex CLI 기록(~/.codex/sessions/**.jsonl)의 마지막 rate_limits 값 → 실제 5시간·주간 사용률
+   · Claude: CLI가 사용률을 남기지 않아, 감시기가 오늘 답한 횟수·마지막 시각만 보고
+   10분마다(LIMITS_EVERY 분) 자기 필드만 PATCH 하므로 다른 AI가 쓴 값은 건드리지 않습니다. */
+const LIMITS_EVERY = Math.max(2, Number(process.env.LIMITS_EVERY || 10)) * 60000;
+let lastLimitsAt = 0;
+
+function newestJsonl(dir, depth = 0) {
+  let best = null;
+  let entries = [];
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch (e) { return null; }
+  for (const e of entries) {
+    const full = join(dir, e.name);
+    let cand = null;
+    if (e.isDirectory() && depth < 4) cand = newestJsonl(full, depth + 1);
+    else if (e.isFile() && e.name.endsWith(".jsonl")) { try { cand = { path: full, mtime: statSync(full).mtimeMs }; } catch (err) {} }
+    if (cand && (!best || cand.mtime > best.mtime)) best = cand;
+  }
+  return best;
+}
+function tailText(path, bytes = 400000) {
+  const size = statSync(path).size;
+  const start = Math.max(0, size - bytes);
+  const buf = Buffer.alloc(size - start);
+  const fd = openSync(path, "r");
+  try { readSync(fd, buf, 0, buf.length, start); } finally { closeSync(fd); }
+  return buf.toString("utf8");
+}
+function findRateLimits(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  if (obj.rate_limits && typeof obj.rate_limits === "object") return obj.rate_limits;
+  for (const v of Object.values(obj)) { const r = findRateLimits(v); if (r) return r; }
+  return null;
+}
+function codexUsage() {
+  const root = process.env.CODEX_HOME || join(homedir(), ".codex");
+  const f = newestJsonl(join(root, "sessions"));
+  if (!f) return null;
+  const lines = tailText(f.path).split("\n").reverse();
+  for (const line of lines) {
+    if (!line.includes("rate_limits")) continue;
+    try {
+      const rl = findRateLimits(JSON.parse(line));
+      if (!rl) continue;
+      const pct = x => (x && typeof x.used_percent === "number") ? Math.round(x.used_percent) : null;
+      return { short: pct(rl.primary), week: pct(rl.secondary), plan: rl.plan_type || rl.planType || "", at: f.mtime };
+    } catch (e) { /* 다음 줄 */ }
+  }
+  return null;
+}
+function hhmm(ms) { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; }
+function answeredToday(bot) {
+  const today = new Date().toDateString();
+  return Object.entries(state.answered)
+    .filter(([k, v]) => k.endsWith("/" + bot) && !isNaN(Date.parse(v)) && new Date(v).toDateString() === today)
+    .map(([, v]) => Date.parse(v)).sort((a, b) => a - b);
+}
+
+async function getOfficeFields(doc) {
+  const res = await fetch(`${BASE}/office/${doc}`);
+  if (res.status === 404) return {};
+  if (!res.ok) throw new Error(`office/${doc} 읽기 HTTP ${res.status}`);
+  const d = await res.json();
+  const out = {};
+  for (const [k, v] of Object.entries(d.fields || {})) out[k] = val(v);
+  return out;
+}
+async function patchOffice(doc, updates) {
+  const keys = Object.keys(updates);
+  const fields = {};
+  for (const k of keys) fields[k] = { stringValue: JSON.stringify(updates[k]) };
+  fields._updatedBy = { stringValue: "PC 감시기" };
+  fields._updatedAt = { timestampValue: new Date().toISOString() };
+  const mask = keys.concat(["_updatedBy", "_updatedAt"]).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join("&");
+  const res = await fetch(`${BASE}/office/${doc}?${mask}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fields })
+  });
+  if (!res.ok) throw new Error(`office/${doc} 쓰기 HTTP ${res.status} ${(await res.text()).slice(0, 160)}`);
+}
+
+async function reportLimits() {
+  if (DRY || process.env.REPORT_LIMITS === "0") return;
+  try {
+    const cur = await getOfficeFields("limits");
+    const parse = v => { try { return JSON.parse(v); } catch (e) { return {}; } };
+    const updates = {};
+    if (bots.includes("gpt")) {
+      const u = codexUsage();
+      const prev = parse(cur.gpt);
+      if (u && (u.short != null || u.week != null)) {
+        updates.gpt = Object.assign(prev, {
+          used: u.short != null ? u.short : u.week,
+          sub: `Codex${u.plan ? " " + u.plan : ""} · 5시간 한도`,
+          note: [u.short != null ? `5시간 ${u.short}%` : "", u.week != null ? `주간 ${u.week}%` : "", `기록 ${hhmm(u.at)}`].filter(Boolean).join(" · ")
+        });
+      }
+    }
+    if (bots.includes("claude")) {
+      const t = answeredToday("claude");
+      updates.claude = Object.assign(parse(cur.claude), {
+        note: `PC 감시기 · 오늘 답변 ${t.length}회${t.length ? " · 마지막 " + hhmm(t[t.length - 1]) : ""} (사용률 %는 Claude 앱 설정 → 사용량에서 확인)`
+      });
+    }
+    if (Object.keys(updates).length) {
+      await patchOffice("limits", updates);
+      log(`📊 AI한도 보고: ${Object.entries(updates).map(([k, v]) => `${BOT[k].name} ${v.note}`).join(" / ")}`);
+    }
+  } catch (e) {
+    log(`✖ AI한도 보고 실패: ${e.message} (Firestore 규칙에 office 문서 쓰기 허용이 필요할 수 있어요)`);
+  }
+}
+
 let stop = false;
 process.on("SIGINT", () => { stop = true; log("■ 감시 종료"); process.exit(0); });
 const once = process.argv.includes("--once");
 do {
   await tick();
+  if (Date.now() - lastLimitsAt >= LIMITS_EVERY) { lastLimitsAt = Date.now(); await reportLimits(); }
   if (once) break;
   await sleep(INTERVAL);
 } while (!stop);
