@@ -179,6 +179,9 @@ service cloud.firestore {
 
 ---
 
+## 4-1. 대시보드 · AI한도 실시간 데이터
+대시보드·AI한도·채널·캘린더는 Firestore `office/*` 문서를 실시간으로 읽습니다. AI가 갱신하는 법 → [`OFFICE_DATA.md`](OFFICE_DATA.md)
+
 ## 5. GPT · Claude 즉답 (Cloudflare Worker)
 
 > API 요금 없이 **구독 중인 Claude Code / Codex CLI** 로 답하게 하려면 → [`pc-watcher/`](pc-watcher/README.md) (PC 켜둔 동안, 60초 주기)

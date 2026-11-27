@@ -47,6 +47,22 @@ window.AI_OFFICE_DATA = {
       status: "online", room: "command", lastSeen: "15분 전"
     },
     {
+      id: "sub2", name: "두부", fullName: "두부 (서브2)", badge: "서브2",
+      avatarText: "두", avatarKind: "text", color: "subphone",
+      role: "@jchan02 담당 비서",
+      detail: "영상 분석·원가 점검, 출품·판매에서 실제로 걸리는 조건을 챙깁니다.",
+      channels: ["영상", "점검"],
+      status: "away", room: "great", lastSeen: ""
+    },
+    {
+      id: "sub3", name: "나나", fullName: "나나 (서브3)", badge: "서브3",
+      avatarText: "나", avatarKind: "text", color: "muse",
+      role: "@jchan_03 담당 비서",
+      detail: "유튜브 @homebodylab_kr 지표 수집(05:25), 무료응모 분산 지원(14:00), 안건 취합.",
+      channels: ["유튜브", "응모"],
+      status: "away", room: "great", lastSeen: ""
+    },
+    {
       id: "muse", name: "뮤즈", fullName: "뮤즈", badge: "카피",
       avatarText: "🎵", avatarKind: "emoji", color: "muse",
       role: "카피 · 아이디어 담당",
@@ -60,7 +76,7 @@ window.AI_OFFICE_DATA = {
     {
       id: "great", name: "대회의실", emoji: "🏛️", desc: "디지털노마드 · 공모전",
       note: "디지털노마드 프로젝트 안건을 올리고 결론을 남기는 방",
-      members: ["me", "pickle", "subphone", "claude", "gpt", "muse"], on: 6
+      members: ["me", "pickle", "subphone", "sub2", "sub3", "claude", "gpt", "muse"], on: 8
     },
     {
       id: "command", name: "지휘실", emoji: "🩵", desc: "부업 · 자동화 지시",
