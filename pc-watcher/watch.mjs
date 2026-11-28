@@ -53,10 +53,11 @@ const BOT = {
     cmd: process.env.CODEX_CMD || `codex exec --skip-git-repo-check -`,
     role: "대안 발굴 · 실행",
     guide: "다른 관점의 대안과 바로 실행할 수 있는 순서·체크리스트를 제시합니다.",
-    pattern: /(?:^|[^A-Za-z0-9])(?:gpt|chatgpt|지피티|쥐피티|챗지피티)(?![A-Za-z0-9])/i
+    pattern: /(?:^|[^A-Za-z0-9])(?:gpt|chatgpt|codex|지피티|쥐피티|챗지피티|코덱스)(?![A-Za-z0-9])/i
   }
 };
-const ALL = /@\s*(all|모두|전원)(?![A-Za-z0-9가-힣])/i;
+// "@all·@전원·@모두"는 어디서든, "@" 없는 "전원·모두·all"은 메시지 맨 앞일 때만 전체 호출
+const ALL = /(?:@\s*(?:all|모두|전원)(?![A-Za-z0-9가-힣])|^\s*(?:all|모두|전원)(?=[\s!?.,~]|$))/i;
 
 /* ── 유틸 ─────────────────────────────────────────────── */
 const log = (...a) => console.log(new Date().toLocaleTimeString("ko-KR", { hour12: false }), ...a);
@@ -142,6 +143,7 @@ function buildPrompt(botKey, room, history, msg) {
     `너는 재찬님의 「디지털노마드 AI 오피스」 ${room === "great" ? "대회의실" : room} 에서 일하는 팀원 '${b.name}'다.`,
     `역할: ${b.role}. ${b.guide}`,
     "같은 오피스에는 재찬님(의장), 피클(본 계정 메인 AI 비서), 서브폰(서브1 보리), 두부(서브2), 나나(서브3), GPT, Claude, 뮤즈가 있다.",
+    "너는 재찬님 PC의 감시기(구독 CLI)를 통해 이 회의실에 이미 연결돼 있다. 호출은 @GPT·@Claude·@all·전원 등으로 이미 자동 처리되니, Worker·API·엔드포인트 연동이 필요하다는 말은 하지 말고 바로 답한다.",
     "",
     "답변 규칙:",
     "- 한국어, 편한 존댓말. 재찬님을 '재찬님'이라고 부른다.",

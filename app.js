@@ -170,7 +170,7 @@ function todayLabel() {
   return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${w}요일`;
 }
 function parseMentions(text) {
-  const names = ["all", "피클", "서브폰", "claude", "클로드", "gpt", "지피티", "뮤즈", "나", "대장님"];
+  const names = ["all", "모두", "전원", "피클", "서브폰", "claude", "클로드", "gpt", "지피티", "codex", "코덱스", "뮤즈", "나", "대장님"];
   const found = [];
   String(text || "").replace(/@([가-힣A-Za-z]+)/g, (m, name) => {
     if (names.includes(name.toLowerCase())) found.push(name.toLowerCase());
@@ -427,12 +427,14 @@ function normalizeWorkerUrl(raw) {
 /** 본문에서 @GPT / @Claude 를 찾아 호출 대상을 정합니다. */
 // "@Claude", "Claude 나와라", "클로드야", "@GPT", "지피티" 모두 인식합니다. @all 은 둘 다 부릅니다.
 const AI_CALL_PATTERNS = {
-  gpt: /(?:^|[^A-Za-z0-9])(?:gpt|chatgpt|지피티|쥐피티|챗지피티)(?![A-Za-z0-9])/i,
+  gpt: /(?:^|[^A-Za-z0-9])(?:gpt|chatgpt|codex|지피티|쥐피티|챗지피티|코덱스)(?![A-Za-z0-9])/i,
   claude: /(?:^|[^A-Za-z0-9])(?:claude|클로드)(?![A-Za-z0-9])/i
 };
+// "@all·@전원·@모두"는 어디서든, "@" 없는 "전원·모두·all"은 메시지 맨 앞일 때만 전체 호출 (pc-watcher/watch.mjs 와 같은 규칙)
+const AI_CALL_ALL = /(?:@\s*(?:all|모두|전원)(?![A-Za-z0-9가-힣])|^\s*(?:all|모두|전원)(?=[\s!?.,~]|$))/i;
 function detectAiTargets(text) {
   const s = String(text || "");
-  if (/@\s*(all|모두|전원)(?![A-Za-z0-9가-힣])/i.test(s)) return ["gpt", "claude"];
+  if (AI_CALL_ALL.test(s)) return ["gpt", "claude"];
   const out = [];
   if (AI_CALL_PATTERNS.gpt.test(s)) out.push("gpt");
   if (AI_CALL_PATTERNS.claude.test(s)) out.push("claude");
@@ -493,7 +495,7 @@ function maybeAiReply(userMsg) {
   const targets = detectAiTargets(userMsg.text);
   if (!w.url) {
     // 예전에는 여기서 조용히 끝나서 "불러도 대답이 없는" 것처럼 보였습니다.
-    if (targets.length && !/@\s*(all|모두|전원)/i.test(userMsg.text)) {
+    if (targets.length && !AI_CALL_ALL.test(userMsg.text)) {
       toast(`${targets.map(t => AI_NAME[t]).join(" · ")} 호출됨 · PC 감시기가 켜져 있으면 1분 안에 답해요`, 3600);
     }
     return;
@@ -768,7 +770,7 @@ function renderMessages() {
 }
 
 function highlightMentions(safeText) {
-  return safeText.replace(/@(all|피클|서브폰|Claude|클로드|GPT|지피티|뮤즈|나|대장님)/gi, m => `<span class="mention">${m}</span>`);
+  return safeText.replace(/@(all|모두|전원|피클|서브폰|Claude|클로드|GPT|지피티|Codex|코덱스|뮤즈|나|대장님)/gi, m => `<span class="mention">${m}</span>`);
 }
 
 function scrollChatToBottom(smooth) {

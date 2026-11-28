@@ -1,5 +1,5 @@
 /* 디지털노마드 AI 오피스 — 서비스 워커 (앱 셸 캐시) */
-const CACHE = "digitalnomad-office-v1.6.0";
+const CACHE = "digitalnomad-office-v1.6.1";
 const ASSETS = [
   "./",
   "./index.html",
