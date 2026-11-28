@@ -14,6 +14,8 @@
  *    ROOMS=great,command        감시할 방 (기본 great)
  *    INTERVAL=60                확인 주기(초) (기본 60)
  *    SINCE_MIN=10               처음 켤 때 몇 분 전 메시지까지 답할지 (기본 10)
+ *    HISTORY=20                 답할 때 읽는 최근 글 수 (기본 20)
+ *    MSG_CHARS=4000             글 하나당 읽는 글자 수 (기본 4000 = 전문)
  *    BOTS=claude,gpt            답할 AI (기본: 설치된 것 자동)
  *    CLAUDE_CMD="claude -p --tools \"\""      Claude 호출 명령 (프롬프트는 stdin으로 들어감)
  *    CODEX_CMD="codex exec --skip-git-repo-check -"   Codex 호출 명령
@@ -32,6 +34,8 @@ const BASE = process.env.FIRESTORE_BASE ||
 const ROOMS = (process.env.ROOMS || "great").split(",").map(s => s.trim()).filter(Boolean);
 const INTERVAL = Math.max(15, Number(process.env.INTERVAL || 60)) * 1000;
 const SINCE_MIN = Number(process.env.SINCE_MIN || 10);
+const HISTORY = Math.max(4, Number(process.env.HISTORY || 20));       // 답할 때 읽는 최근 글 수
+const MSG_CHARS = Math.max(600, Number(process.env.MSG_CHARS || 4000)); // 글 하나당 읽는 글자 수(4000 = 사실상 전문)
 const DRY = process.env.DRY_RUN === "1";
 const STATE_FILE = join(HERE, "answered.json");
 const IS_WIN = process.platform === "win32";
@@ -133,7 +137,7 @@ const SPEAKER = { me: "재찬", pickle: "피클", subphone: "서브폰(보리)",
 
 function buildPrompt(botKey, room, history, msg) {
   const b = BOT[botKey];
-  const lines = history.map(m => `${SPEAKER[m.senderId] || m.senderName || m.senderId}: ${m.text.slice(0, 600)}`).join("\n");
+  const lines = history.map(m => `${SPEAKER[m.senderId] || m.senderName || m.senderId}: ${m.text.slice(0, MSG_CHARS)}`).join("\n");
   return [
     `너는 재찬님의 「디지털노마드 AI 오피스」 ${room === "great" ? "대회의실" : room} 에서 일하는 팀원 '${b.name}'다.`,
     `역할: ${b.role}. ${b.guide}`,
@@ -230,7 +234,7 @@ async function tick() {
         state.answered[key] = "working"; saveState(state);
         log(`… [${room}] ${BOT[bot].name} 답 작성: "${msg.text.slice(0, 40)}"`);
         try {
-          const history = list.filter(m => m.at <= msg.at).slice(-12);
+          const history = list.filter(m => m.at <= msg.at).slice(-HISTORY);
           const reply = tidy(await runCli(BOT[bot].cmd, buildPrompt(bot, room, history, msg)));
           if (DRY) log(`(DRY) ${BOT[bot].name}:\n${reply}`);
           else await postMessage(room, bot, reply);
