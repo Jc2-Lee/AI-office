@@ -95,8 +95,12 @@ function val(f) {
   return null;
 }
 
-async function listMessages(room) {
-  const url = `${BASE}/rooms/${encodeURIComponent(room)}/messages?pageSize=60&orderBy=createdAt%20desc`;
+// Firestore 무료 읽기 한도(하루 5만 건) 보호: 평소에는 최근 POLL_SIZE개만 보고,
+// 답할 호출이 있을 때만 대화 맥락용으로 FULL_SIZE개를 한 번 더 읽는다.
+const POLL_SIZE = Math.max(3, Number(process.env.POLL_SIZE || 5));
+const FULL_SIZE = 60;
+async function listMessages(room, size = FULL_SIZE) {
+  const url = `${BASE}/rooms/${encodeURIComponent(room)}/messages?pageSize=${size}&orderBy=createdAt%20desc`;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`읽기 실패 HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
   const data = await res.json();
@@ -219,10 +223,22 @@ if (!bots.length) {
 log(`▶ 감시 시작 · 방 ${ROOMS.join(", ")} · ${INTERVAL / 1000}초마다 · 답하는 AI: ${bots.map(k => BOT[k].name).join(", ")}${DRY ? " · (DRY_RUN: 올리지 않음)" : ""}`);
 log(`  최근 ${SINCE_MIN}분 안의 호출부터 답합니다. 끄려면 Ctrl + C`);
 
+let pauseUntil = 0; // 한도 초과(429) 때 잠시 쉬기
 async function tick() {
+  if (Date.now() < pauseUntil) return;
   for (const room of ROOMS) {
     let list;
-    try { list = await listMessages(room); } catch (e) { log(`✖ [${room}] ${e.message}`); continue; }
+    try {
+      const recent = await listMessages(room, POLL_SIZE);
+      const pending = recent.some(msg => msg.senderId === "me" && msg.at >= cutoff &&
+        detectTargets(msg.text).some(bot => bots.includes(bot) && !state.answered[`${room}/${msg.id}/${bot}`]));
+      if (!pending) continue;
+      list = await listMessages(room, FULL_SIZE);
+    } catch (e) {
+      if (/HTTP 429/.test(e.message)) { pauseUntil = Date.now() + 10 * 60000; log(`⏸ [${room}] Firestore 읽기 한도 초과 → 10분 쉼`); }
+      else log(`✖ [${room}] ${e.message}`);
+      continue;
+    }
     for (const msg of list) {
       if (msg.senderId !== "me" || msg.at < cutoff) continue;
       for (const bot of detectTargets(msg.text)) {
