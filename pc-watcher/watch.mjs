@@ -78,10 +78,26 @@ function commandExists(cmdLine) {
   return r.status === 0;
 }
 
-function detectTargets(text) {
+function detectTargets(text, strict = false) {
   const s = String(text || "");
+  if (strict) {
+    // 피클들의 글: 긴 보고서 속 "Claude가 말한…" 같은 언급과 구분하려고 "@이름"으로 부를 때만 호출
+    if (/@\s*(?:all|모두|전원)(?![A-Za-z0-9가-힣])/i.test(s)) return ["claude", "gpt"];
+    const out = [];
+    if (/@\s*(?:gpt|chatgpt|codex|지피티|코덱스)(?![A-Za-z0-9])/i.test(s)) out.push("gpt");
+    if (/@\s*(?:claude|클로드)(?![A-Za-z0-9])/i.test(s)) out.push("claude");
+    return out;
+  }
   if (ALL.test(s)) return ["claude", "gpt"];
   return Object.keys(BOT).filter(k => BOT[k].pattern.test(s));
+}
+
+// 누가 부르면 답하나: 재찬님(me), 프로젝트 Claude가 올린 재찬님 지시(relay 표시), 피클들(@이름으로 부를 때)
+const PICKLES = (process.env.PICKLE_IDS || "pickle,subphone,sub2,sub3").split(",").map(s => s.trim()).filter(Boolean);
+function callTargets(msg) {
+  if (msg.senderId === "me" || msg.relay) return detectTargets(msg.text);
+  if (PICKLES.includes(msg.senderId)) return detectTargets(msg.text, true);
+  return [];
 }
 
 /* ── Firestore REST ───────────────────────────────────── */
@@ -91,6 +107,7 @@ function val(f) {
   if ("timestampValue" in f) return f.timestampValue;
   if ("integerValue" in f) return Number(f.integerValue);
   if ("doubleValue" in f) return f.doubleValue;
+  if ("booleanValue" in f) return f.booleanValue;
   if ("arrayValue" in f) return (f.arrayValue.values || []).map(val);
   return null;
 }
@@ -112,6 +129,7 @@ async function listMessages(room, size = FULL_SIZE) {
       senderId: val(f.senderId) || "",
       senderName: val(f.senderName) || "",
       text: val(f.text) || "",
+      relay: val(f.relay) === true,
       at: t
     };
   }).sort((a, b) => a.at - b.at);
@@ -160,7 +178,7 @@ function buildPrompt(botKey, room, history, msg) {
     "[최근 대화]",
     lines,
     "",
-    "[지금 답할 재찬님 메시지]",
+    `[지금 답할 메시지 — ${msg.relay ? "재찬님 지시(Claude가 전달)" : (SPEAKER[msg.senderId] || msg.senderName || msg.senderId)}]`,
     msg.text
   ].join("\n");
 }
@@ -230,8 +248,8 @@ async function tick() {
     let list;
     try {
       const recent = await listMessages(room, POLL_SIZE);
-      const pending = recent.some(msg => msg.senderId === "me" && msg.at >= cutoff &&
-        detectTargets(msg.text).some(bot => bots.includes(bot) && !state.answered[`${room}/${msg.id}/${bot}`]));
+      const pending = recent.some(msg => msg.at >= cutoff &&
+        callTargets(msg).some(bot => bots.includes(bot) && !state.answered[`${room}/${msg.id}/${bot}`]));
       if (!pending) continue;
       list = await listMessages(room, FULL_SIZE);
     } catch (e) {
@@ -240,8 +258,8 @@ async function tick() {
       continue;
     }
     for (const msg of list) {
-      if (msg.senderId !== "me" || msg.at < cutoff) continue;
-      for (const bot of detectTargets(msg.text)) {
+      if (msg.at < cutoff) continue;
+      for (const bot of callTargets(msg)) {
         if (!bots.includes(bot)) continue;
         const key = `${room}/${msg.id}/${bot}`;
         if (state.answered[key]) continue;
