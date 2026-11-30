@@ -360,6 +360,7 @@ async function writeFirebaseMessage(msg, roomId) {
     payload.attachmentName = msg.attachment.name || "";
     payload.attachmentType = msg.attachment.type || "";
   }
+  if (msg.replyToId) payload.replyToId = msg.replyToId;
   const saved = await fs.addDoc(fs.collection(db, "rooms", roomId || state.room, "messages"), payload);
   msg.id = saved.id;
 }
@@ -581,6 +582,7 @@ function receiveWorkerReply(target, userMsg, history, roomId) {
         mentions: [],
         createdAt: Date.now(),
         ai: true,
+        replyToId: userMsg.id,
         latencyMs: r.ms || 0
       };
       try {

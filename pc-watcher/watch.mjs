@@ -129,19 +129,21 @@ async function listMessages(room, size = FULL_SIZE) {
       senderId: val(f.senderId) || "",
       senderName: val(f.senderName) || "",
       text: val(f.text) || "",
+      replyToId: val(f.replyToId) || "",
       relay: val(f.relay) === true,
       at: t
     };
   }).sort((a, b) => a.at - b.at);
 }
 
-async function postMessage(room, botKey, text) {
+async function postMessage(room, botKey, text, replyToId) {
   const now = new Date();
   const body = {
     fields: {
       senderId: { stringValue: botKey },
       senderName: { stringValue: BOT[botKey].name },
       text: { stringValue: text },
+      replyToId: { stringValue: replyToId },
       mentions: { arrayValue: {} },
       createdAt: { timestampValue: now.toISOString() },
       clientCreatedAt: { integerValue: String(now.getTime()) }
@@ -153,6 +155,28 @@ async function postMessage(room, botKey, text) {
     body: JSON.stringify(body)
   });
   if (!res.ok) throw new Error(`쓰기 실패 HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+}
+
+async function hasReply(room, bot, replyToId) {
+  const url = `${BASE}/rooms/${encodeURIComponent(room)}:runQuery`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: "messages" }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: "replyToId" }, op: "EQUAL",
+            value: { stringValue: replyToId }
+          }
+        }
+      }
+    })
+  });
+  if (!res.ok) throw new Error(`답변 확인 실패 HTTP ${res.status}`);
+  const matches = await res.json();
+  return matches.some(result => val(result.document?.fields?.senderId) === bot);
 }
 
 /* ── CLI 호출 (구독 사용량) ───────────────────────────── */
@@ -242,6 +266,42 @@ log(`▶ 감시 시작 · 방 ${ROOMS.join(", ")} · ${INTERVAL / 1000}초마다
 log(`  최근 ${SINCE_MIN}분 안의 호출부터 답합니다. 끄려면 Ctrl + C`);
 
 let pauseUntil = 0; // 한도 초과(429) 때 잠시 쉬기
+async function answerMessage(room, msg, bot, list) {
+  if (!bots.includes(bot)) return;
+  const key = `${room}/${msg.id}/${bot}`;
+  if (state.answered[key]) return;
+  if (list.some(m => m.senderId === bot && m.replyToId === msg.id)) {
+    state.answered[key] = "skipped-already-answered";
+    saveState(state);
+    return;
+  }
+  state.answered[key] = "working";
+  saveState(state);
+  log(`… [${room}] ${BOT[bot].name} 답 작성 중`);
+  try {
+    const history = list.filter(m => m.at <= msg.at).slice(-HISTORY);
+    const reply = tidy(await runCli(BOT[bot].cmd, buildPrompt(bot, room, history, msg)));
+    if (DRY) log(`(DRY) ${BOT[bot].name}:\n${reply}`);
+    else {
+      // The Worker may have answered this message while the CLI was running.
+      if (await hasReply(room, bot, msg.id)) {
+        state.answered[key] = "skipped-already-answered";
+        saveState(state);
+        return;
+      }
+      await postMessage(room, bot, reply, msg.id);
+    }
+    state.answered[key] = new Date().toISOString();
+    saveState(state);
+    log(`✔ [${room}] ${BOT[bot].name} 답 ${DRY ? "작성(올리지 않음)" : "올림"} (${reply.length}자)`);
+  } catch (e) {
+    delete state.answered[key];
+    saveState(state);
+    if (/HTTP 429/.test(e.message)) pauseUntil = Date.now() + 10 * 60000;
+    log(`✖ [${room}] ${BOT[bot].name} 실패: ${e.message}`);
+  }
+}
+
 async function tick() {
   if (Date.now() < pauseUntil) return;
   for (const room of ROOMS) {
@@ -253,34 +313,18 @@ async function tick() {
       if (!pending) continue;
       list = await listMessages(room, FULL_SIZE);
     } catch (e) {
-      if (/HTTP 429/.test(e.message)) { pauseUntil = Date.now() + 10 * 60000; log(`⏸ [${room}] Firestore 읽기 한도 초과 → 10분 쉼`); }
+      if (/HTTP 429/.test(e.message)) {
+        pauseUntil = Date.now() + 10 * 60000;
+        log(`⏸ [${room}] Firestore 읽기 한도 초과 → 10분 쉼`);
+        return;
+      }
       else log(`✖ [${room}] ${e.message}`);
       continue;
     }
     for (const msg of list) {
       if (msg.at < cutoff) continue;
-      for (const bot of callTargets(msg)) {
-        if (!bots.includes(bot)) continue;
-        const key = `${room}/${msg.id}/${bot}`;
-        if (state.answered[key]) continue;
-        // Worker 등 다른 경로가 이미 답했으면 건너뜀 (중복 방지)
-        if (list.some(m => m.senderId === bot && m.at > msg.at && m.at - msg.at < 10 * 60000)) {
-          state.answered[key] = "skipped-already-answered"; saveState(state); continue;
-        }
-        state.answered[key] = "working"; saveState(state);
-        log(`… [${room}] ${BOT[bot].name} 답 작성: "${msg.text.slice(0, 40)}"`);
-        try {
-          const history = list.filter(m => m.at <= msg.at).slice(-HISTORY);
-          const reply = tidy(await runCli(BOT[bot].cmd, buildPrompt(bot, room, history, msg)));
-          if (DRY) log(`(DRY) ${BOT[bot].name}:\n${reply}`);
-          else await postMessage(room, bot, reply);
-          state.answered[key] = new Date().toISOString(); saveState(state);
-          log(`✔ [${room}] ${BOT[bot].name} 답 ${DRY ? "작성(올리지 않음)" : "올림"} (${reply.length}자)`);
-        } catch (e) {
-          delete state.answered[key]; saveState(state); // 다음 주기에 다시 시도
-          log(`✖ [${room}] ${BOT[bot].name} 실패: ${e.message}`);
-        }
-      }
+      await Promise.all(callTargets(msg).map(bot => answerMessage(room, msg, bot, list)));
+      if (Date.now() < pauseUntil) return;
     }
   }
 }

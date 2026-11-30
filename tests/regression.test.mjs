@@ -70,6 +70,43 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test("PC 감시기는 전원 호출을 병렬 처리하고 다른 호출의 답변과 구분한다", async () => {
+  const calls = [];
+  const posts = [];
+  const claude = deferred();
+  const gpt = deferred();
+  const request = { id: "new-call", at: Date.now(), text: "@all 확인해 줘" };
+  const replies = [
+    request,
+    { senderId: "gpt", replyToId: "previous-call", at: request.at + 1 },
+    { senderId: "claude", replyToId: "previous-call", at: request.at + 1 }
+  ];
+  const c = vm.createContext({
+    ROOMS: ["great"], POLL_SIZE: 5, FULL_SIZE: 60, cutoff: 0, HISTORY: 20, DRY: false,
+    bots: ["claude", "gpt"], BOT: { claude: { cmd: "claude" }, gpt: { cmd: "gpt" } },
+    state: { answered: {} }, log() {}, saveState() {}, tidy: text => text,
+    callTargets: msg => msg === request ? ["claude", "gpt"] : [],
+    listMessages: async () => replies,
+    buildPrompt: bot => bot,
+    runCli: bot => { calls.push(bot); return bot === "gpt" ? gpt.promise : claude.promise; },
+    hasReply: async (_room, bot, id) => bot === "claude" && id === request.id,
+    postMessage: async (room, bot, text, id) => posts.push([room, bot, text, id])
+  });
+  const watcher = read("pc-watcher/watch.mjs");
+  const start = watcher.indexOf("let pauseUntil =");
+  const end = watcher.indexOf("const LIMITS_EVERY", start);
+  const result = vm.runInContext(watcher.slice(start, end) + "\ntick();", c);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["claude", "gpt"]);
+  gpt.resolve("GPT 답변");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posts, [["great", "gpt", "GPT 답변", "new-call"]]);
+  claude.resolve("Claude 답변");
+  await result;
+  assert.equal(posts.length, 1);
+  assert.equal(c.state.answered["great/new-call/claude"], "skipped-already-answered");
+});
+
 test("300개 제한은 최신 메시지를 조회하고 화면은 시간순으로 정렬한다", () => {
   const h = app();
   const { listeners } = firestore(h);
@@ -157,6 +194,7 @@ test("전송 완료 전 방을 바꿔도 AI 요청과 답변은 원래 방에 �
   await answered.promise;
   assert.equal(request.roomName, "대회의실");
   assert.deepEqual(writes.map(w => w.path), ["rooms/great/messages", "rooms/great/messages"]);
+  assert.equal(writes[1].payload.replyToId, "saved-1");
 });
 
 test("전송 실패 후 방을 바꿔도 임시 기록은 원래 방에 저장된다", async () => {
@@ -265,7 +303,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.4"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.5"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
