@@ -11,7 +11,7 @@ function app() {
   const intervals = new Set();
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
-      value: "", disabled: false, focus() {}, querySelectorAll: () => [], classList: { toggle() {}, add() {}, remove() {} }
+      value: "", disabled: false, focus() {}, setAttribute() {}, querySelectorAll: () => [], classList: { toggle() {}, add() {}, remove() {} }
     });
     return elements.get(id);
   };
@@ -31,7 +31,7 @@ function app() {
     globalThis.api = { state, KEYS, store, initMessages, subscribeRoom, sendMessage,
       subscribeOffice, subscribePresence, teardownFirebase, parseConfigText,
       maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
-      saveDraft, addComposerText };
+      saveDraft, addComposerText, messagesForRoom };
     renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
       renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
       showView = toast = setAiTyping = () => {};
@@ -54,7 +54,7 @@ function firestore(h) {
       return () => { listener.stopped = true; };
     },
     serverTimestamp: () => 1,
-    async addDoc(path, payload) { writes.push({ path, payload }); return { id: `saved-${writes.length}` }; }
+    async setDoc(path, payload) { writes.push({ path, payload }); }
   };
   h.api.state.fb.db = {};
   h.api.state.fb.status = "live";
@@ -168,7 +168,7 @@ test("전송 완료 전 방을 바꿔도 AI 요청과 답변은 원래 방에 �
   const h = app();
   const { fs, writes } = firestore(h);
   const pending = deferred();
-  fs.addDoc = async (path, payload) => {
+  fs.setDoc = async (path, payload) => {
     writes.push({ path, payload });
     if (writes.length === 1) await pending.promise;
     return { id: `saved-${writes.length}` };
@@ -180,8 +180,8 @@ test("전송 완료 전 방을 바꿔도 AI 요청과 답변은 원래 방에 �
     request = JSON.parse(options.body);
     return { ok: true, json: async () => ({ replies: [{ senderId: "gpt", text: "답변" }] }) };
   };
-  const originalAdd = fs.addDoc;
-  fs.addDoc = async (...args) => {
+  const originalAdd = fs.setDoc;
+  fs.setDoc = async (...args) => {
     const result = await originalAdd(...args);
     if (writes.length === 2) answered.resolve();
     return result;
@@ -193,15 +193,16 @@ test("전송 완료 전 방을 바꿔도 AI 요청과 답변은 원래 방에 �
   await send;
   await answered.promise;
   assert.equal(request.roomName, "대회의실");
-  assert.deepEqual(writes.map(w => w.path), ["rooms/great/messages", "rooms/great/messages"]);
-  assert.equal(writes[1].payload.replyToId, "saved-1");
+  assert.equal(writes.length, 2);
+  assert.ok(writes.every(w => w.path.startsWith("rooms/great/messages/")));
+  assert.equal(writes[1].payload.replyToId, writes[0].path.split("/").pop());
 });
 
 test("전송 실패 후 방을 바꿔도 임시 기록은 원래 방에 저장된다", async () => {
   const h = app();
   const { fs } = firestore(h);
   const pending = deferred();
-  fs.addDoc = async () => { await pending.promise; throw new Error("모의 전송 실패"); };
+  fs.setDoc = async () => { await pending.promise; throw new Error("모의 전송 실패"); };
   h.element("#composerInput").value = "실패한 메시지";
   const send = h.api.sendMessage();
   h.api.state.room = "command";
@@ -211,11 +212,37 @@ test("전송 실패 후 방을 바꿔도 임시 기록은 원래 방에 저장�
   assert.ok(!h.api.state.messages.command.some(m => m.text === "실패한 메시지"));
 });
 
+test("내 메시지는 전송 즉시 맨 아래에 보이고 스냅샷과 중복되지 않는다", async () => {
+  const h = app();
+  const { listeners, fs, writes } = firestore(h);
+  const pending = deferred();
+  fs.setDoc = async (path, payload) => {
+    writes.push({ path, payload });
+    await pending.promise;
+  };
+  h.api.subscribeRoom();
+  const { next } = listeners[0];
+  next(snapshot("older"));
+  h.api.state.mentionOnly = true;
+  h.element("#composerInput").value = "마지막으로 보낸 내 메시지";
+  const sending = h.api.sendMessage();
+  assert.equal(h.api.state.mentionOnly, false);
+  const latest = h.api.messagesForRoom("great").at(-1);
+  assert.equal(latest.text, "마지막으로 보낸 내 메시지");
+  next(snapshot("older"));
+  assert.equal(h.api.messagesForRoom("great").at(-1).id, latest.id);
+  assert.equal(writes[0].path.split("/").pop(), latest.id);
+  next({ docs: [...snapshot(latest.id, Date.now()).docs, ...snapshot("older").docs] });
+  assert.deepEqual(Array.from(h.api.messagesForRoom("great"), m => m.id), ["older", latest.id]);
+  pending.resolve();
+  await sending;
+});
+
 test("Enter 연타는 전송 중인 메시지의 중복 요청을 만들지 않는다", async () => {
   const h = app();
   const { fs, writes } = firestore(h);
   const pending = deferred();
-  fs.addDoc = async (...args) => { writes.push(args); await pending.promise; return { id: "saved" }; };
+  fs.setDoc = async (...args) => { writes.push(args); await pending.promise; return { id: "saved" }; };
   h.element("#composerInput").value = "첫 메시지";
   const first = h.api.sendMessage();
   h.element("#composerInput").value = "다음 초안";
@@ -303,7 +330,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.5"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.6"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);

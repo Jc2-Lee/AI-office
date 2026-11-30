@@ -45,6 +45,7 @@ const state = {
   pendingAttachment: null,
   roomAttachments: {},
   messages: {},
+  pendingMessages: {},
   localMessages: store.get(KEYS.messages, null),
   mentionOnly: false,
   fb: { config: null, db: null, app: null, unsub: null, status: "local", error: "", projectId: "" },
@@ -279,6 +280,7 @@ function teardownFirebase() {
   if (state.fb.disposeApp) state.fb.disposeApp().catch(e => console.warn("[AI Office] Firebase cleanup:", e));
   state.fb.disposeApp = null;
   state.fb.unsub = null;
+  state.pendingMessages = {};
   state.fb.db = null;
   state.fb.app = null;
   state.fb.status = "local";
@@ -305,7 +307,7 @@ function subscribeRoom() {
   state.fb.unsub = fs.onSnapshot(q, snap => {
     if (state.fb.db !== db || state.room !== roomId) return;
     const list = snap.docs.map(doc => {
-      const d = doc.data() || {};
+      const d = doc.data({ serverTimestamps: "estimate" }) || {};
       const ts = d.createdAt && typeof d.createdAt.toMillis === "function"
         ? d.createdAt.toMillis() : (d.clientCreatedAt || Date.now());
       return {
@@ -321,6 +323,8 @@ function subscribeRoom() {
     }).sort((a, b) => (a.createdAt - b.createdAt) || (a.clientCreatedAt - b.clientCreatedAt));
     const scroller = $("#chatScroll");
     const nearBottom = !scroller || (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 180);
+    const pending = state.pendingMessages[roomId];
+    if (pending) list.forEach(message => pending.delete(message.id));
     state.messages[roomId] = list;
     if (state.view === "meeting" && state.tab === "chat") {
       renderMessages();
@@ -354,15 +358,14 @@ async function writeFirebaseMessage(msg, roomId) {
     text: msg.text,
     mentions: msg.mentions,
     createdAt: fs.serverTimestamp(),
-    clientCreatedAt: Date.now()
+    clientCreatedAt: msg.createdAt
   };
   if (msg.attachment) {
     payload.attachmentName = msg.attachment.name || "";
     payload.attachmentType = msg.attachment.type || "";
   }
   if (msg.replyToId) payload.replyToId = msg.replyToId;
-  const saved = await fs.addDoc(fs.collection(db, "rooms", roomId || state.room, "messages"), payload);
-  msg.id = saved.id;
+  await fs.setDoc(fs.doc(db, "rooms", roomId || state.room, "messages", msg.id), payload);
 }
 
 function renderModeBadge() {
@@ -406,11 +409,22 @@ async function sendMessage() {
   hideMentionPop();
   const sendBtn = $("#sendBtn");
   sendBtn.disabled = true;
+  if (state.mentionOnly && !msg.mentions.length) {
+    state.mentionOnly = false;
+    $("#mentionFilter").classList.toggle("on", false);
+    $("#mentionFilter").setAttribute("aria-pressed", "false");
+  }
 
   if (state.fb.status === "live" && state.fb.db) {
+    const pending = state.pendingMessages[roomId] ??= new Map();
+    pending.set(msg.id, msg);
+    renderMessages();
+    scrollChatToBottom();
     try {
       await writeFirebaseMessage(msg, roomId);
     } catch (e) {
+      pending.delete(msg.id);
+      state.messages[roomId] = (state.messages[roomId] || []).filter(message => message.id !== msg.id);
       console.warn("[AI Office] write failed:", e);
       toast("전송 실패 — 기기에 임시 저장했어요", 2800);
       msg.failed = true;
@@ -423,8 +437,10 @@ async function sendMessage() {
   }
   sendBtn.disabled = false;
   state.sending = false;
-  scrollChatToBottom();
-  input.focus();
+  if (roomId === state.room) {
+    scrollChatToBottom();
+    input.focus();
+  }
   if (!msg.failed) maybeAiReply(msg, roomId);
 }
 
@@ -755,8 +771,15 @@ function renderRoomStatus() {
   $("#roomStatusText").innerHTML = `${esc(r.desc)} · <b>ON ${r.on}명</b>`;
 }
 
+function messagesForRoom(roomId) {
+  return [
+    ...(state.messages[roomId] || []),
+    ...(state.pendingMessages[roomId]?.values() || [])
+  ];
+}
+
 function renderMessages() {
-  const list = state.messages[state.room] || [];
+  const list = messagesForRoom(state.room);
   const box = $("#chatList");
   let shown = list;
   if (state.mentionOnly) shown = list.filter(m => (m.mentions || []).length > 0);
@@ -1726,6 +1749,7 @@ function bindEvents() {
   $("#mentionFilter").addEventListener("click", () => {
     state.mentionOnly = !state.mentionOnly;
     $("#mentionFilter").classList.toggle("on", state.mentionOnly);
+    $("#mentionFilter").setAttribute("aria-pressed", String(state.mentionOnly));
     renderMessages();
     scrollChatToBottom();
   });
