@@ -732,7 +732,8 @@ function renderRoomTabs() {
   wrap.innerHTML = DATA.rooms.map(r => `
     <button class="room-tab ${r.id === state.room ? "active" : ""}" data-room="${r.id}" role="tab"
       aria-selected="${r.id === state.room}" type="button">
-      <span class="tab-emoji">${r.emoji}</span>${esc(r.name)}
+      <span class="room-tab-name"><span class="tab-emoji" aria-hidden="true">${esc(r.emoji)}</span>${esc(r.name)}</span>
+      <small class="room-tab-purpose">${esc(r.purpose)}</small>
     </button>`).join("");
   $$(".room-tab", wrap).forEach(btn => {
     btn.addEventListener("click", () => switchRoom(btn.dataset.room));
@@ -839,6 +840,7 @@ function switchRoom(roomId) {
   state.roomAttachments[state.room] = state.pendingAttachment;
   state.room = roomId;
   restoreDraft();
+  updateComposerPlaceholder();
   store.set(KEYS.room, roomId);
   renderRoomTabs();
   renderRoomStatus();
@@ -1388,11 +1390,16 @@ function openPlusSheet() {
 function setAuthor(id) {
   state.author = id;
   store.set(KEYS.author, id);
-  const input = $("#composerInput");
-  input.placeholder = id === "me"
-    ? "대장님, 지시를 한 줄로 (@all = 전원)"
-    : `${profileOf(id).name}(으)로 말하기 — @all = 전원`;
+  updateComposerPlaceholder();
   renderComposerMeta();
+}
+
+function updateComposerPlaceholder() {
+  const input = $("#composerInput");
+  const author = state.author !== "me" && profileOf(state.author);
+  input.placeholder = author
+    ? `${author.name}(으)로 말하기`
+    : `예: ${roomById(state.room).example}`;
 }
 
 function renderComposerMeta() {
