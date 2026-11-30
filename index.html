@@ -2,7 +2,7 @@
 <html lang="ko" data-theme="light">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>디지털노마드 AI 오피스</title>
 <meta name="description" content="디지털노마드 AI 오피스 — 재찬님 전용, AI 멤버들과 지시·보고를 주고받는 모바일 오피스" />
 <meta name="theme-color" content="#E9ECF2" />
@@ -74,11 +74,11 @@
           <div class="chat-list" id="chatList"></div>
         </div>
         <div class="composer-wrap">
-          <div class="ai-typing" id="aiTyping" hidden><i></i><span id="aiTypingText">답변 작성 중…</span></div>
+          <div class="ai-typing" id="aiTyping" role="status" hidden><i></i><span id="aiTypingText">답변 작성 중…</span></div>
           <div class="mention-pop" id="mentionPop" hidden></div>
           <div class="composer" id="composer">
             <button class="plus-btn" id="plusBtn" type="button" aria-label="첨부 · 템플릿 · 작성자 전환">＋</button>
-            <textarea id="composerInput" rows="1" placeholder="대장님, 지시를 한 줄로 (@all = 전원)" enterkeyhint="send" aria-label="메시지 입력"></textarea>
+            <textarea id="composerInput" rows="1" placeholder="대장님, 지시를 한 줄로 (@all = 전원)" enterkeyhint="send" aria-label="메시지 입력" maxlength="3999"></textarea>
             <button class="send-btn" id="sendBtn" type="button">보내기</button>
           </div>
           <div class="composer-meta" id="composerMeta" hidden>
@@ -154,7 +154,7 @@
   </div>
 </div>
 
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
 
 <input type="file" id="fileInput" accept="image/*,.pdf,.txt,.md,.xlsx,.csv" hidden />
 

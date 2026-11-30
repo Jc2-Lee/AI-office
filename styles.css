@@ -411,7 +411,7 @@ h1, h2, h3, p { margin: 0; }
 #composerInput {
   flex: 1; min-width: 0; min-height: 40px; max-height: 92px;
   padding: 10px 2px 8px; border: none; background: transparent; resize: none; outline: none;
-  font-size: 14.5px; line-height: 1.45; letter-spacing: -.25px; color: var(--text);
+  font-size: 16px; line-height: 1.45; letter-spacing: -.25px; color: var(--text);
 }
 #composerInput::placeholder { color: #9AA5B7; font-size: 13.5px; letter-spacing: -.3px; }
 [data-theme="dark"] #composerInput::placeholder { color: #6F7D91; }
@@ -952,7 +952,7 @@ h1, h2, h3, p { margin: 0; }
   .bubble { max-width: 780px; font-size: 15.5px; }
   .msg-avatar { width: 44px; height: 44px; font-size: 19px; }
   .composer-wrap { width: 100%; max-width: 1080px; margin: 0 auto; padding: 10px 24px 18px; }
-  #composerInput { max-height: 180px; font-size: 15px; }
+  #composerInput { max-height: 92px; }
   .mention-pop { left: 24px; right: 24px; }
 
   /* 대시보드 · AI 한도 · 봇: 카드 여러 열 */

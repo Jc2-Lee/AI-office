@@ -18,7 +18,8 @@ const KEYS = {
   lotto: "aiOffice.lotto.v1",
   author: "aiOffice.author",
   room: "aiOffice.room",
-  worker: "aiOffice.worker.v1"
+  worker: "aiOffice.worker.v1",
+  drafts: "aiOffice.drafts.v1"
 };
 
 const store = {
@@ -42,6 +43,7 @@ const state = {
   room: store.get(KEYS.room, "great"),
   author: store.get(KEYS.author, "me"),
   pendingAttachment: null,
+  roomAttachments: {},
   messages: {},
   localMessages: store.get(KEYS.messages, null),
   mentionOnly: false,
@@ -53,7 +55,8 @@ const state = {
   lotto: store.get(KEYS.lotto, { current: [], saved: [] }),
   // Cloudflare Worker(GPT·Claude 즉답) 설정 — 이 기기에만 저장
   worker: Object.assign({ url: "", secret: "", auto: false }, store.get(KEYS.worker, {}) || {}),
-  aiPendingNames: []
+  aiPendingNames: [],
+  aiPendingCounts: {}
 };
 
 /* ── 유틸 ─────────────────────────────────────────────── */
@@ -151,11 +154,11 @@ function initMessages() {
     saveLocalMessages();
   }
 }
-function saveLocalMessages() {
+function saveLocalMessages(messages = state.messages) {
   // 이미지 dataURL은 저장하지 않습니다(용량 보호).
   const slim = {};
-  Object.keys(state.messages).forEach(r => {
-    slim[r] = (state.messages[r] || []).slice(-200).map(m => {
+  Object.keys(messages).forEach(r => {
+    slim[r] = (messages[r] || []).slice(-200).map(m => {
       if (!m.attachment) return m;
       const a = Object.assign({}, m.attachment);
       delete a.dataUrl;
@@ -195,7 +198,9 @@ function parseConfigText(text) {
   const brace = src.indexOf("{");
   const last = src.lastIndexOf("}");
   if (brace >= 0 && last > brace) raw = src.slice(brace, last + 1);
-  raw = raw.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+  // Preserve comment-like text inside quoted values (for example https:// URLs).
+  raw = raw.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
+    token => token.startsWith("//") || token.startsWith("/*") ? "" : token);
   let obj;
   try {
     obj = JSON.parse(raw);
@@ -222,8 +227,9 @@ function parseConfigText(text) {
 }
 
 async function initFirebase(config) {
-  if (!config) { teardownFirebase(); return false; }
-  if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} state.fb.unsub = null; }
+  teardownFirebase();
+  if (!config) return false;
+  const generation = state.fb.generation;
   state.fb.config = config;
   state.fb.projectId = config.projectId || "";
   state.fb.status = "connecting";
@@ -231,10 +237,12 @@ async function initFirebase(config) {
   try {
     const appMod = await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-app.js");
     const fsMod = await import("https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore.js");
+    if (generation !== state.fb.generation) return false;
     window.__aiOfficeFs = fsMod;
     const app = appMod.initializeApp(config, "ai-office-" + Date.now());
     const db = fsMod.getFirestore(app);
     state.fb.app = app;
+    state.fb.disposeApp = () => appMod.deleteApp(app);
     state.fb.db = db;
     state.fb.status = "live";
     state.fb.error = "";
@@ -247,6 +255,8 @@ async function initFirebase(config) {
     renderModeBadge();
     return true;
   } catch (e) {
+    if (generation !== state.fb.generation) return false;
+    teardownFirebase();
     console.warn("[AI Office] Firebase init failed:", e);
     state.fb.status = "error";
     state.fb.error = e.message || String(e);
@@ -257,12 +267,27 @@ async function initFirebase(config) {
   }
 }
 function teardownFirebase() {
+  state.fb.generation = (state.fb.generation || 0) + 1;
   if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} }
+  (state.office.unsubs || []).forEach(u => { try { u(); } catch (e) {} });
+  state.office.unsubs = [];
+  (state.presenceUnsubs || []).forEach(u => { try { u(); } catch (e) {} });
+  state.presenceUnsubs = [];
+  clearInterval(state.presenceTimer);
+  state.presence = null;
+  state.presenceRooms = {};
+  if (state.fb.disposeApp) state.fb.disposeApp().catch(e => console.warn("[AI Office] Firebase cleanup:", e));
+  state.fb.disposeApp = null;
   state.fb.unsub = null;
   state.fb.db = null;
   state.fb.app = null;
   state.fb.status = "local";
   state.fb.error = "";
+  OFFICE_DOCS.forEach(name => { state.office[name] = null; });
+  applyOffice();
+  state.localMessages = store.get(KEYS.messages, null);
+  initMessages();
+  renderMessages();
   renderModeBadge();
 }
 
@@ -272,11 +297,13 @@ function subscribeRoom() {
   const fs = window.__aiOfficeFs;
   if (!fs) return;
   if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} state.fb.unsub = null; }
-  const col = fs.collection(db, "rooms", state.room, "messages");
-  const q = fs.query(col, fs.orderBy("createdAt", "asc"), fs.limit(300));
+  const roomId = state.room;
+  const col = fs.collection(db, "rooms", roomId, "messages");
+  const q = fs.query(col, fs.orderBy("createdAt", "desc"), fs.limit(300));
   let first = true;
   try {
   state.fb.unsub = fs.onSnapshot(q, snap => {
+    if (state.fb.db !== db || state.room !== roomId) return;
     const list = snap.docs.map(doc => {
       const d = doc.data() || {};
       const ts = d.createdAt && typeof d.createdAt.toMillis === "function"
@@ -294,7 +321,7 @@ function subscribeRoom() {
     }).sort((a, b) => (a.createdAt - b.createdAt) || (a.clientCreatedAt - b.clientCreatedAt));
     const scroller = $("#chatScroll");
     const nearBottom = !scroller || (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 180);
-    state.messages[state.room] = list;
+    state.messages[roomId] = list;
     if (state.view === "meeting" && state.tab === "chat") {
       renderMessages();
       if (first || nearBottom) requestAnimationFrame(() => scrollChatToBottom());
@@ -304,6 +331,7 @@ function subscribeRoom() {
       // 첫 스냅샷: 비어 있으면 웰컴 카드가 안내하므로 토스트는 띄우지 않습니다.
     }
   }, err => {
+    if (state.fb.db !== db || state.room !== roomId) return;
     console.warn("[AI Office] Firestore subscribe error:", err);
     state.fb.error = err.message || String(err);
     toast("Firestore 권한을 확인해 주세요 (규칙 설정 필요)", 3200);
@@ -332,7 +360,8 @@ async function writeFirebaseMessage(msg, roomId) {
     payload.attachmentName = msg.attachment.name || "";
     payload.attachmentType = msg.attachment.type || "";
   }
-  await fs.addDoc(fs.collection(db, "rooms", roomId || state.room, "messages"), payload);
+  const saved = await fs.addDoc(fs.collection(db, "rooms", roomId || state.room, "messages"), payload);
+  msg.id = saved.id;
 }
 
 function renderModeBadge() {
@@ -349,9 +378,13 @@ function renderModeBadge() {
 
 /* ── 메시지 전송 ─────────────────────────────────────── */
 async function sendMessage() {
+  if (state.sending) return;
+  const roomId = state.room;
   const input = $("#composerInput");
   const text = input.value.trim();
   if (!text && !state.pendingAttachment) { input.focus(); return; }
+  if (text.length >= 4000) { toast("메시지는 4000자 미만으로 적어 주세요"); return; }
+  state.sending = true;
   const sender = profileOf(state.author) || profileOf("me");
   const msg = {
     id: uid(),
@@ -367,6 +400,7 @@ async function sendMessage() {
     renderComposerMeta();
   }
   input.value = "";
+  saveDraft();
   autoGrow();
   hideMentionPop();
   const sendBtn = $("#sendBtn");
@@ -374,29 +408,36 @@ async function sendMessage() {
 
   if (state.fb.status === "live" && state.fb.db) {
     try {
-      await writeFirebaseMessage(msg);
+      await writeFirebaseMessage(msg, roomId);
     } catch (e) {
       console.warn("[AI Office] write failed:", e);
       toast("전송 실패 — 기기에 임시 저장했어요", 2800);
       msg.failed = true;
-      pushLocalMessage(msg);
+      pushLocalMessage(msg, roomId);
       renderMessages();
     }
   } else {
-    pushLocalMessage(msg);
+    pushLocalMessage(msg, roomId);
     renderMessages();
   }
   sendBtn.disabled = false;
+  state.sending = false;
   scrollChatToBottom();
   input.focus();
-  if (!msg.failed) maybeAiReply(msg);
+  if (!msg.failed) maybeAiReply(msg, roomId);
 }
 
 function pushLocalMessage(msg, roomId) {
   const room = roomId || state.room;
   if (!Array.isArray(state.messages[room])) state.messages[room] = [];
   state.messages[room].push(msg);
-  saveLocalMessages();
+  if (state.fb.status === "live") {
+    const local = store.get(KEYS.messages, {}) || {};
+    local[room] = [...(local[room] || []), msg];
+    saveLocalMessages(local);
+  } else {
+    saveLocalMessages();
+  }
 }
 
 /* ── AI 즉답 (Cloudflare Worker → GPT · Claude) ─────────── */
@@ -488,7 +529,7 @@ async function callWorker(target, userText, history, roomId) {
 }
 
 /** 내가 보낸 메시지에 @GPT/@Claude 가 있으면(또는 자동응답 ON) Worker로 답을 받아 저장합니다. */
-function maybeAiReply(userMsg) {
+function maybeAiReply(userMsg, roomId = state.room) {
   const w = workerConfig();
   if (!userMsg) return;
   if (userMsg.senderId !== "me") return; // AI 대신 말하기로 보낸 메시지는 제외
@@ -504,7 +545,6 @@ function maybeAiReply(userMsg) {
 
   const target = targets.length === 2 ? "both" : (targets[0] || "both");
   const names = target === "both" ? ["GPT", "Claude"] : [AI_NAME[target]];
-  const roomId = state.room;
   const history = (state.messages[roomId] || [])
     .filter(m => m.id !== userMsg.id && !m.failed)
     .slice(-10)
@@ -514,10 +554,11 @@ function maybeAiReply(userMsg) {
     }))
     .filter(m => m.text);
 
-  names.forEach(n => { if (!state.aiPendingNames.includes(n)) state.aiPendingNames.push(n); });
+  names.forEach(n => { state.aiPendingCounts[n] = (state.aiPendingCounts[n] || 0) + 1; });
+  state.aiPendingNames = Object.keys(state.aiPendingCounts);
   setAiTyping(state.aiPendingNames);
 
-  callWorker(target, userMsg.text, history, roomId).then(async data => {
+  return callWorker(target, userMsg.text, history, roomId).then(async data => {
     const replies = Array.isArray(data.replies) ? data.replies : [];
     const errors = Array.isArray(data.errors) ? data.errors : [];
     for (const r of replies) {
@@ -560,7 +601,10 @@ function maybeAiReply(userMsg) {
   }).catch(e => {
     toast(`AI 응답 실패 — ${e.message}`, 5600);
   }).finally(() => {
-    state.aiPendingNames = state.aiPendingNames.filter(n => !names.includes(n));
+    names.forEach(n => {
+      if (--state.aiPendingCounts[n] <= 0) delete state.aiPendingCounts[n];
+    });
+    state.aiPendingNames = Object.keys(state.aiPendingCounts);
     setAiTyping(state.aiPendingNames);
     // 작성 표시가 사라지며 채팅 영역이 커지므로 다시 맨 아래로
     if (roomId === state.room) requestAnimationFrame(() => scrollChatToBottom());
@@ -629,6 +673,7 @@ function subscribeOffice() {
   if (!db || !fs) return;
   state.office.unsubs.forEach(u => { try { u(); } catch (e) {} });
   state.office.unsubs = OFFICE_DOCS.map(name => fs.onSnapshot(fs.doc(db, "office", name), snap => {
+    if (state.fb.db !== db) return;
     state.office[name] = snap.exists() ? snap.data() : null;
     applyOffice();
   }, err => console.warn("[AI Office] office/" + name + " 구독 실패:", err)));
@@ -659,6 +704,7 @@ function subscribePresence() {
   state.presenceUnsubs = DATA.rooms.map(r => {
     const q = fs.query(fs.collection(db, "rooms", r.id, "messages"), fs.orderBy("createdAt", "desc"), fs.limit(60));
     return fs.onSnapshot(q, snap => {
+      if (state.fb.db !== db) return;
       state.presenceRooms[r.id] = snap.docs.map(d => {
         const x = d.data() || {};
         const at = x.createdAt && typeof x.createdAt.toMillis === "function" ? x.createdAt.toMillis() : (x.clientCreatedAt || 0);
@@ -727,9 +773,7 @@ function renderMessages() {
       $$("[data-quick]", box).forEach(btn => {
         btn.addEventListener("click", () => {
           const input = $("#composerInput");
-          input.value = btn.dataset.quick;
-          input.focus();
-          autoGrow();
+          addComposerText(btn.dataset.quick);
         });
       });
     }
@@ -786,8 +830,15 @@ function updateChatFade() {
 }
 
 function switchRoom(roomId) {
-  if (!roomById(roomId)) return;
+  if (!DATA.rooms.some(room => room.id === roomId)) return;
+  if (state.room === roomId) {
+    if (state.tab === "chat") showView("meeting");
+    return;
+  }
+  saveDraft();
+  state.roomAttachments[state.room] = state.pendingAttachment;
   state.room = roomId;
+  restoreDraft();
   store.set(KEYS.room, roomId);
   renderRoomTabs();
   renderRoomStatus();
@@ -804,7 +855,12 @@ function switchRoom(roomId) {
 function showView(name) {
   state.view = name;
   $$(".view").forEach(v => { v.hidden = v.dataset.view !== name; });
-  $$(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.view === name));
+  $$(".nav-item").forEach(b => {
+    const active = b.dataset.view === name;
+    b.classList.toggle("active", active);
+    if (active) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   if (name === "meeting") {
     // 뷰가 보인 뒤 스크롤을 아래로
     requestAnimationFrame(() => scrollChatToBottom());
@@ -819,7 +875,12 @@ function showView(name) {
 
 function setTab(tab) {
   state.tab = tab;
-  $$(".tab-item").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
+  $$(".tab-item").forEach(b => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle("active", active);
+    if (active) b.setAttribute("aria-current", "true");
+    else b.removeAttribute("aria-current");
+  });
   const nav = $("#navGrid");
   if (tab === "chat") {
     nav.hidden = false;
@@ -914,12 +975,12 @@ function renderDashboard() {
   const cardHtml = (d) => `
     <div class="card dash-card">
       <div class="dash-top">
-        <div class="dash-icon">${d.icon}</div>
+        <div class="dash-icon">${esc(d.icon)}</div>
         <div style="min-width:0">
           <div class="dash-title">${esc(d.title)}</div>
           <div class="dash-sub">${esc(d.sub)}</div>
         </div>
-        <span class="status-pill tone-${d.tone}">${esc(d.status)}</span>
+        <span class="status-pill tone-${esc(d.tone)}">${esc(d.status)}</span>
       </div>
       <div class="facts">
         ${(d.facts || []).map(f => `<div class="fact"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join("")}
@@ -939,7 +1000,7 @@ function renderDashboard() {
       <span class="page-chip">${esc((state.office.dashboard && state.office.dashboard._chip) || (state.fb.status === "live" ? "실시간" : "기본값"))}</span>
     </div>
     <div class="kpi-row">
-      ${DATA.kpis.map(k => `<div class="kpi ${k.tone}"><div class="kpi-value">${esc(k.value)}<small>${esc(k.unit)}</small></div><div class="kpi-label">${esc(k.label)}</div></div>`).join("")}
+      ${DATA.kpis.map(k => `<div class="kpi ${esc(k.tone)}"><div class="kpi-value">${esc(k.value)}<small>${esc(k.unit)}</small></div><div class="kpi-label">${esc(k.label)}</div></div>`).join("")}
     </div>
     <div class="dash-groups">${html}</div>
     <div class="empty-hint">${state.office.dashboard ? "피클·Claude 등이 office/dashboard 에 올린 최신 값이에요." : "아직 AI가 올린 값이 없어 기본값을 보여 줘요. 회의실에서 \"대시보드 갱신해\"라고 지시하세요."}</div>`;
@@ -953,12 +1014,12 @@ function renderCalendar() {
       <div class="cal-item ${it.strong ? "strong" : ""}">
         <span class="cal-time">${esc(it.time)}</span>
         <span class="cal-title">${esc(it.title)}</span>
-        <span class="tag tag-${it.tone}">${esc(it.tag)}</span>
+        <span class="tag tag-${esc(it.tone)}">${esc(it.tag)}</span>
       </div>`).join("");
     return `
       <div class="day ${day.today ? "today" : ""}">
         <div class="day-date">
-          <div class="date-pill"><b>${dd}</b><span>${day.weekday}</span></div>
+          <div class="date-pill"><b>${esc(dd)}</b><span>${esc(day.weekday)}</span></div>
         </div>
         <div class="day-items">${items}</div>
       </div>`;
@@ -998,12 +1059,12 @@ function renderLimits() {
 
   const channelRows = state.channels.map(c => `
     <div class="channel-row">
-      <span class="channel-icon">${c.icon}</span>
+      <span class="channel-icon">${esc(c.icon)}</span>
       <div class="channel-main">
         <div class="channel-name">${esc(c.name)}</div>
         <div class="channel-rule">${esc(c.rule)}</div>
       </div>
-      <span class="status-pill tone-${c.tone}">${esc(c.status)}</span>
+      <span class="status-pill tone-${esc(c.tone)}">${esc(c.status)}</span>
     </div>`).join("");
 
   $("#limitsBody").innerHTML = `
@@ -1152,10 +1213,7 @@ function renderBots() {
       const room = roomById(p.room);
       setTab("chat");
       switchRoom(room.id);
-      const input = $("#composerInput");
-      input.value = `@${p.name} `;
-      input.focus();
-      autoGrow();
+      addComposerText(`@${p.name} `, true);
     });
   });
   $$("[data-profile]", $("#botsBody")).forEach(btn => {
@@ -1176,10 +1234,8 @@ function renderBots() {
   });
   $("#callAllBtn").addEventListener("click", () => {
     setTab("chat");
-    const input = $("#composerInput");
-    input.value = "@all ";
-    input.focus();
-    autoGrow();
+    showView("meeting");
+    addComposerText("@all ", true);
   });
 }
 
@@ -1240,7 +1296,7 @@ function renderMemos() {
   const cards = items.map(m => {
     const isUser = !!m.user;
     const inner = `
-      <div class="memo-icon">${m.icon || "🔗"}</div>
+      <div class="memo-icon">${esc(m.icon || "🔗")}</div>
       <div class="memo-title">${esc(m.title)}</div>
       <div class="memo-sub">${esc(m.sub || hostOf(m.url))}</div>
       <span class="memo-tag">${esc(m.tag || "링크")}</span>
@@ -1315,10 +1371,7 @@ function openPlusSheet() {
   $$("[data-template]", $("#plusSheetBody")).forEach(btn => {
     btn.addEventListener("click", () => {
       const t = DATA.quickTemplates[Number(btn.dataset.template)];
-      const input = $("#composerInput");
-      input.value = t.text;
-      input.focus();
-      autoGrow();
+      addComposerText(t.text);
       closeSheets();
     });
   });
@@ -1529,6 +1582,29 @@ function closeSheets(instant) {
 }
 
 /* ── 입력 보조 ───────────────────────────────────────── */
+function saveDraft() {
+  const drafts = store.get(KEYS.drafts, {}) || {};
+  const text = $("#composerInput").value;
+  if (text) drafts[state.room] = text;
+  else delete drafts[state.room];
+  store.set(KEYS.drafts, drafts);
+}
+function restoreDraft() {
+  const drafts = store.get(KEYS.drafts, {}) || {};
+  $("#composerInput").value = drafts[state.room] || "";
+  state.pendingAttachment = state.roomAttachments[state.room] || null;
+  delete state.roomAttachments[state.room];
+  hideMentionPop();
+  renderComposerMeta();
+  autoGrow();
+}
+function addComposerText(text, prepend = false) {
+  const input = $("#composerInput");
+  input.value = !input.value ? text : prepend ? text + input.value : input.value + "\n" + text;
+  saveDraft();
+  input.focus();
+  autoGrow();
+}
 function autoGrow() {
   const el = $("#composerInput");
   el.style.height = "auto";
@@ -1553,14 +1629,16 @@ function showMentionPop(query) {
 }
 function insertMention(name) {
   const input = $("#composerInput");
-  const value = input.value;
-  const m = value.match(/(^|\s)@([^\s@]*)$/);
-  if (m) {
-    input.value = value.slice(0, value.length - m[2].length - 1) + name + " ";
-  } else {
-    input.value = value + (value.endsWith(" ") || !value ? "" : " ") + "@" + name + " ";
-  }
+  const caret = input.selectionStart;
+  const prefix = input.value.slice(0, caret);
+  const suffix = input.value.slice(caret);
+  const m = prefix.match(/(^|\s)@([^\s@]*)$/);
+  const start = m ? caret - m[2].length - 1 : caret;
+  const following = m ? suffix.match(/^[가-힣A-Za-z0-9_-]*/)[0].length : 0;
+  const mention = (!m && prefix && !/\s$/.test(prefix) ? " " : "") + "@" + name + " ";
+  input.setRangeText(mention, start, caret + following, "end");
   hideMentionPop();
+  saveDraft();
   input.focus();
   autoGrow();
 }
@@ -1594,8 +1672,9 @@ function bindEvents() {
   $("#sendBtn").addEventListener("click", sendMessage);
   const input = $("#composerInput");
   input.addEventListener("input", () => {
+    saveDraft();
     autoGrow();
-    const m = input.value.match(/(^|\s)@([^\s@]*)$/);
+    const m = input.value.slice(0, input.selectionStart).match(/(^|\s)@([^\s@]*)$/);
     if (m) showMentionPop(m[2]); else hideMentionPop();
   });
   input.addEventListener("keydown", (e) => {
@@ -1606,6 +1685,11 @@ function bindEvents() {
     if (e.key === "Escape") hideMentionPop();
   });
   input.addEventListener("blur", () => setTimeout(hideMentionPop, 180));
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape" || e.isComposing) return;
+    if (!$("#settingsModal").hidden) closeSettings();
+    else if (!$("#sheetBackdrop").hidden) closeSheets();
+  });
 
   $("#plusBtn").addEventListener("click", openPlusSheet);
   $("#sheetBackdrop").addEventListener("click", () => closeSheets());
@@ -1633,6 +1717,8 @@ function bindEvents() {
   $("#fileInput").addEventListener("change", (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
+    const roomId = state.room;
+    e.target.value = "";
     closeSheets();
     if (file.size > 300 * 1024) {
       toast("300KB가 넘어 파일 이름만 첨부할게요", 2800);
@@ -1640,10 +1726,9 @@ function bindEvents() {
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => appendAttachment({ name: file.name, type: file.type, dataUrl: String(reader.result) });
-    reader.onerror = () => appendAttachment({ name: file.name, type: file.type });
+    reader.onload = () => appendAttachment({ name: file.name, type: file.type, dataUrl: String(reader.result) }, roomId);
+    reader.onerror = () => appendAttachment({ name: file.name, type: file.type }, roomId);
     reader.readAsDataURL(file);
-    e.target.value = "";
   });
 
   document.addEventListener("visibilitychange", () => {
@@ -1651,7 +1736,11 @@ function bindEvents() {
   });
 }
 
-function appendAttachment(attachment) {
+function appendAttachment(attachment, roomId = state.room) {
+  if (roomId !== state.room) {
+    state.roomAttachments[roomId] = attachment;
+    return;
+  }
   state.pendingAttachment = attachment;
   renderComposerMeta();
   $("#composerInput").focus();
@@ -1660,6 +1749,7 @@ function appendAttachment(attachment) {
 
 /* ── 초기화 ──────────────────────────────────────────── */
 function init() {
+  if (!DATA.rooms.some(room => room.id === state.room)) state.room = DATA.rooms[0].id;
   applyTheme(state.theme === "dark" ? "dark" : "light");
   initMessages();
   state.limits = store.get(KEYS.limits, null) || DATA.limits.map(l => Object.assign({}, l));
@@ -1678,6 +1768,7 @@ function init() {
   renderRoomStatus();
   renderMessages();
   setAuthor(state.author === "me" ? "me" : state.author);
+  restoreDraft();
   renderModeBadge();
   bindEvents();
   showView("meeting");
