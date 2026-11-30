@@ -31,7 +31,7 @@ function app() {
     globalThis.api = { state, KEYS, store, initMessages, subscribeRoom, sendMessage,
       subscribeOffice, subscribePresence, teardownFirebase, parseConfigText,
       maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
-      saveDraft, addComposerText, messagesForRoom };
+      saveDraft, addComposerText, messagesForRoom, recoverFailedMessage };
     renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
       renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
       showView = toast = setAiTyping = () => {};
@@ -200,7 +200,7 @@ test("전송 완료 전 방을 바꿔도 AI 요청과 답변은 원래 방에 �
 
 test("전송 실패 후 방을 바꿔도 임시 기록은 원래 방에 저장된다", async () => {
   const h = app();
-  const { fs } = firestore(h);
+  const { fs, listeners } = firestore(h);
   const pending = deferred();
   fs.setDoc = async () => { await pending.promise; throw new Error("모의 전송 실패"); };
   h.element("#composerInput").value = "실패한 메시지";
@@ -208,8 +208,13 @@ test("전송 실패 후 방을 바꿔도 임시 기록은 원래 방에 저장�
   h.api.state.room = "command";
   pending.resolve();
   await send;
-  assert.ok(h.api.state.messages.great.some(m => m.text === "실패한 메시지" && m.failed));
-  assert.ok(!h.api.state.messages.command.some(m => m.text === "실패한 메시지"));
+  assert.ok(h.api.messagesForRoom("great").some(m => m.text === "실패한 메시지" && m.failed));
+  assert.ok(!h.api.messagesForRoom("command").some(m => m.text === "실패한 메시지"));
+  h.api.switchRoom("great");
+  listeners.at(-1).next(snapshot("remote"));
+  const failed = h.api.messagesForRoom("great").find(message => message.failed);
+  h.api.recoverFailedMessage(failed.id);
+  assert.equal(h.element("#composerInput").value, "실패한 메시지");
 });
 
 test("내 메시지는 전송 즉시 맨 아래에 보이고 스냅샷과 중복되지 않는다", async () => {
@@ -330,7 +335,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.6"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.7"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);

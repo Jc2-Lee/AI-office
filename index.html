@@ -61,19 +61,21 @@
       <div class="view-pad" id="mapBody"></div>
     </section>
 
-    <!-- 회の실 (채팅) -->
+    <!-- 회의실 (채팅) -->
     <section class="view view-meeting" id="view-meeting" data-view="meeting">
       <div class="meeting-card">
-        <div class="room-tabs" id="roomTabs" role="tablist"></div>
+        <div class="room-tabs" id="roomTabs" aria-label="회의실 목록"></div>
         <div class="room-status" id="roomStatus">
           <span class="room-status-icon" id="roomStatusIcon">🏛️</span>
-          <span id="roomStatusText">공모전 · 프로젝트 · ON 6명</span>
+          <span id="roomStatusText">팀과 방향을 정하는 곳</span>
           <button class="mention-filter" id="mentionFilter" type="button" title="멘션된 메시지만 보기" aria-pressed="false">@ 멘션만</button>
+          <button class="room-history-btn" id="roomHistoryBtn" type="button" aria-haspopup="dialog">대화 관리</button>
         </div>
         <div class="chat-scroll" id="chatScroll">
           <div class="chat-list" id="chatList"></div>
         </div>
         <div class="composer-wrap">
+          <button class="chat-latest-btn" id="chatLatestBtn" type="button" hidden>↓ 최신 메시지</button>
           <div class="ai-typing" id="aiTyping" role="status" hidden><i></i><span id="aiTypingText">답변 작성 중…</span></div>
           <div class="mention-pop" id="mentionPop" hidden></div>
           <div class="composer" id="composer">
@@ -131,6 +133,18 @@
 
 <!-- ── 시트/모달 ───────────────────────────────────────── -->
 <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+
+<div class="sheet" id="roomHistorySheet" hidden role="dialog" aria-modal="true" aria-labelledby="roomHistoryTitle">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head"><h3 id="roomHistoryTitle">대화 관리</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
+  <div class="sheet-body">
+    <p class="empty-hint">이 기기에서만 기존 대화를 숨겨요. 공유 기록은 다른 기기에서 계속 볼 수 있어요.</p>
+    <div class="cfg-actions">
+      <button class="btn btn-primary" id="roomHistoryClear" type="button">대화창 초기화</button>
+      <button class="btn btn-ghost" id="roomHistoryRestore" type="button" hidden>이전 대화 다시 보기</button>
+    </div>
+  </div>
+</div>
 
 <div class="sheet" id="plusSheet" hidden role="dialog" aria-modal="true" aria-label="메시지 도구">
   <div class="sheet-grip"></div>
