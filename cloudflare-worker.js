@@ -90,7 +90,7 @@ function isAllowedOrigin(origin, env) {
     try {
       const r = new URL(rule);
       const localish = r.hostname === "localhost" || r.hostname === "127.0.0.1";
-      if (localish) return u.hostname === r.hostname && (!r.port || r.port === u.port);
+      if (localish) return u.protocol === r.protocol && u.hostname === r.hostname && (!r.port || r.port === u.port);
       return r.protocol === u.protocol && r.host === u.host;
     } catch (e) { return false; }
   });
@@ -271,9 +271,18 @@ async function handleChat(request, env, origin) {
   try { body = await request.json(); } catch (e) {
     return jsonResponse({ ok: false, error: "JSON 본문을 읽지 못했습니다." }, 400, origin);
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse({ ok: false, error: "JSON 객체를 보내 주세요." }, 400, origin);
+  }
 
   const targetRaw = String((body && body.target) || "both").toLowerCase().trim();
-  const target = ["gpt", "claude", "both"].includes(targetRaw) ? targetRaw : "both";
+  if (!["gpt", "claude", "both"].includes(targetRaw)) {
+    return jsonResponse({ ok: false, error: "target은 gpt, claude, both 중 하나여야 합니다." }, 400, origin);
+  }
+  const target = targetRaw;
+  if (typeof body.userText !== "string") {
+    return jsonResponse({ ok: false, error: "userText는 문자열이어야 합니다." }, 400, origin);
+  }
   const userText = clip(body && body.userText, LIMITS.userChars);
   if (!userText) {
     return jsonResponse({ ok: false, error: "userText 가 비어 있습니다." }, 400, origin);

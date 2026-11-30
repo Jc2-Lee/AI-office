@@ -21,16 +21,17 @@ irm https://raw.githubusercontent.com/Jc2-Lee/AI-office/main/pc-watcher/install-
    - 또는 터미널에서 `node pc-watcher/watch.mjs`
 
 창에 `▶ 감시 시작` 이 뜨면 끝. 앱에서 `Claude 나와라`, `@GPT 의견 줘`, `@all …` 로 부르면
-60초 안에 Claude / GPT 말풍선이 올라옵니다.
+기본 설정에서는 대회의실을 60초마다 확인한 뒤 답변을 만들기 시작합니다. 실제 답변 시간은 모델 처리 시간에 따라 달라집니다.
 
 ## 어떻게 동작하나
-- 60초마다 `rooms/great/messages` 최근 60건을 읽습니다 (Firestore REST, 인증 없음)
+- 기본적으로 60초마다 `rooms/great/messages` 최근 5건을 확인합니다. 호출이 있으면 대화 맥락을 위해 최근 60건을 가져옵니다 (Firestore REST).
 - 재찬님(`senderId: "me"`) 메시지 중 Claude/클로드 · GPT/지피티 · @all 을 부른 것만 골라
   - Claude → `claude -p --tools ""` (도구 없이 글만 씀)
   - GPT → `codex exec --skip-git-repo-check -`
 - 답을 `senderId: "claude" | "gpt"` 로 올리고, 답한 ID는 `answered.json` 에 적어 중복을 막습니다
 - 처음 켤 때는 **최근 10분** 안의 호출만 답합니다 (옛날 메시지에 몰아서 답하지 않도록)
-- Worker(방법 1)가 이미 답한 메시지는 건너뜁니다
+- `@all` 호출에 Claude와 GPT가 함께 답할 때는 동시에 시작하고 준비된 답변부터 올립니다.
+- 답글의 `replyToId`가 현재 호출과 일치할 때만 이미 답한 것으로 판단합니다.
 
 ## 옵션 (환경변수)
 | 이름 | 기본값 | 설명 |

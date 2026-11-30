@@ -2,7 +2,7 @@
 <html lang="ko" data-theme="light">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>디지털노마드 AI 오피스</title>
 <meta name="description" content="디지털노마드 AI 오피스 — 재찬님 전용, AI 멤버들과 지시·보고를 주고받는 모바일 오피스" />
 <meta name="theme-color" content="#E9ECF2" />
@@ -61,24 +61,26 @@
       <div class="view-pad" id="mapBody"></div>
     </section>
 
-    <!-- 회の실 (채팅) -->
+    <!-- 회의실 (채팅) -->
     <section class="view view-meeting" id="view-meeting" data-view="meeting">
       <div class="meeting-card">
-        <div class="room-tabs" id="roomTabs" role="tablist"></div>
+        <div class="room-tabs" id="roomTabs" aria-label="회의실 목록"></div>
         <div class="room-status" id="roomStatus">
           <span class="room-status-icon" id="roomStatusIcon">🏛️</span>
-          <span id="roomStatusText">공모전 · 프로젝트 · ON 6명</span>
-          <button class="mention-filter" id="mentionFilter" type="button" title="멘션된 메시지만 보기">@ 멘션만</button>
+          <span id="roomStatusText">팀과 방향을 정하는 곳</span>
+          <button class="mention-filter" id="mentionFilter" type="button" title="멘션된 메시지만 보기" aria-pressed="false">@ 멘션만</button>
+          <button class="room-history-btn" id="roomHistoryBtn" type="button" aria-haspopup="dialog">대화 관리</button>
         </div>
         <div class="chat-scroll" id="chatScroll">
           <div class="chat-list" id="chatList"></div>
         </div>
         <div class="composer-wrap">
-          <div class="ai-typing" id="aiTyping" hidden><i></i><span id="aiTypingText">답변 작성 중…</span></div>
+          <button class="chat-latest-btn" id="chatLatestBtn" type="button" hidden>↓ 최신 메시지</button>
+          <div class="ai-typing" id="aiTyping" role="status" hidden><i></i><span id="aiTypingText">답변 작성 중…</span></div>
           <div class="mention-pop" id="mentionPop" hidden></div>
           <div class="composer" id="composer">
             <button class="plus-btn" id="plusBtn" type="button" aria-label="첨부 · 템플릿 · 작성자 전환">＋</button>
-            <textarea id="composerInput" rows="1" placeholder="대장님, 지시를 한 줄로 (@all = 전원)" enterkeyhint="send" aria-label="메시지 입력"></textarea>
+            <textarea id="composerInput" rows="1" placeholder="대장님, 지시를 한 줄로 (@all = 전원)" enterkeyhint="send" aria-label="메시지 입력" maxlength="3999"></textarea>
             <button class="send-btn" id="sendBtn" type="button">보내기</button>
           </div>
           <div class="composer-meta" id="composerMeta" hidden>
@@ -132,6 +134,18 @@
 <!-- ── 시트/모달 ───────────────────────────────────────── -->
 <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
 
+<div class="sheet" id="roomHistorySheet" hidden role="dialog" aria-modal="true" aria-labelledby="roomHistoryTitle">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head"><h3 id="roomHistoryTitle">대화 관리</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
+  <div class="sheet-body">
+    <p class="empty-hint">이 기기에서만 기존 대화를 숨겨요. 공유 기록은 다른 기기에서 계속 볼 수 있어요.</p>
+    <div class="cfg-actions">
+      <button class="btn btn-primary" id="roomHistoryClear" type="button">대화창 초기화</button>
+      <button class="btn btn-ghost" id="roomHistoryRestore" type="button" hidden>이전 대화 다시 보기</button>
+    </div>
+  </div>
+</div>
+
 <div class="sheet" id="plusSheet" hidden role="dialog" aria-modal="true" aria-label="메시지 도구">
   <div class="sheet-grip"></div>
   <div class="sheet-head"><h3>메시지 도구</h3><button class="sheet-close" data-close-sheet type="button">✕</button></div>
@@ -154,7 +168,7 @@
   </div>
 </div>
 
-<div class="toast" id="toast" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
 
 <input type="file" id="fileInput" accept="image/*,.pdf,.txt,.md,.xlsx,.csv" hidden />
 

@@ -1,0 +1,380 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const read = name => readFileSync(new URL(`../${name}`, import.meta.url), "utf8");
+
+function app() {
+  const elements = new Map();
+  const storage = new Map();
+  const intervals = new Set();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      value: "", disabled: false, focus() {}, setAttribute() {}, querySelectorAll: () => [], classList: { toggle() {}, add() {}, remove() {} }
+    });
+    return elements.get(id);
+  };
+  const c = vm.createContext({
+    window: {}, console, URL, URLSearchParams, AbortController,
+    document: { addEventListener() {}, querySelector: element },
+    localStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)
+    },
+    setTimeout, clearTimeout, requestAnimationFrame() {},
+    setInterval: fn => { intervals.add(fn); return fn; },
+    clearInterval: fn => intervals.delete(fn)
+  });
+  vm.runInContext(read("data.js"), c);
+  vm.runInContext(read("app.js") + `
+    globalThis.api = { state, KEYS, store, initMessages, subscribeRoom, sendMessage,
+      subscribeOffice, subscribePresence, teardownFirebase, parseConfigText,
+      maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
+      saveDraft, addComposerText, messagesForRoom, recoverFailedMessage };
+    renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
+      renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
+      showView = toast = setAiTyping = () => {};
+  `, c);
+  c.api.initMessages();
+  return { c, api: c.api, element, intervals, storage };
+}
+
+function firestore(h) {
+  const listeners = [];
+  const writes = [];
+  h.c.window.__aiOfficeFs = {
+    collection: (_db, ...path) => path.join("/"),
+    doc: (_db, ...path) => path.join("/"),
+    orderBy: (field, direction) => ({ field, direction }), limit: count => ({ count }),
+    query: (path, order, limit) => ({ path, order, limit }),
+    onSnapshot(query, next) {
+      const listener = { query, next, stopped: false };
+      listeners.push(listener);
+      return () => { listener.stopped = true; };
+    },
+    serverTimestamp: () => 1,
+    async setDoc(path, payload) { writes.push({ path, payload }); }
+  };
+  h.api.state.fb.db = {};
+  h.api.state.fb.status = "live";
+  return { listeners, writes, fs: h.c.window.__aiOfficeFs };
+}
+
+const snapshot = (id, at = 1000) => ({ docs: [{
+  id, data: () => ({ text: id, senderId: "me", createdAt: { toMillis: () => at } })
+}] });
+const deferred = () => {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+};
+
+test("PC 감시기는 전원 호출을 병렬 처리하고 다른 호출의 답변과 구분한다", async () => {
+  const calls = [];
+  const posts = [];
+  const claude = deferred();
+  const gpt = deferred();
+  const request = { id: "new-call", at: Date.now(), text: "@all 확인해 줘" };
+  const replies = [
+    request,
+    { senderId: "gpt", replyToId: "previous-call", at: request.at + 1 },
+    { senderId: "claude", replyToId: "previous-call", at: request.at + 1 }
+  ];
+  const c = vm.createContext({
+    ROOMS: ["great"], POLL_SIZE: 5, FULL_SIZE: 60, cutoff: 0, HISTORY: 20, DRY: false,
+    bots: ["claude", "gpt"], BOT: { claude: { cmd: "claude" }, gpt: { cmd: "gpt" } },
+    state: { answered: {} }, log() {}, saveState() {}, tidy: text => text,
+    callTargets: msg => msg === request ? ["claude", "gpt"] : [],
+    listMessages: async () => replies,
+    buildPrompt: bot => bot,
+    runCli: bot => { calls.push(bot); return bot === "gpt" ? gpt.promise : claude.promise; },
+    hasReply: async (_room, bot, id) => bot === "claude" && id === request.id,
+    postMessage: async (room, bot, text, id) => posts.push([room, bot, text, id])
+  });
+  const watcher = read("pc-watcher/watch.mjs");
+  const start = watcher.indexOf("let pauseUntil =");
+  const end = watcher.indexOf("const LIMITS_EVERY", start);
+  const result = vm.runInContext(watcher.slice(start, end) + "\ntick();", c);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["claude", "gpt"]);
+  gpt.resolve("GPT 답변");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posts, [["great", "gpt", "GPT 답변", "new-call"]]);
+  claude.resolve("Claude 답변");
+  await result;
+  assert.equal(posts.length, 1);
+  assert.equal(c.state.answered["great/new-call/claude"], "skipped-already-answered");
+});
+
+test("300개 제한은 최신 메시지를 조회하고 화면은 시간순으로 정렬한다", () => {
+  const h = app();
+  const { listeners } = firestore(h);
+  h.api.subscribeRoom();
+  const { query, next } = listeners[0];
+  assert.equal(query.order.direction, "desc");
+  assert.equal(query.limit.count, 300);
+  next({ docs: [...snapshot("new", 2000).docs, ...snapshot("old", 1000).docs] });
+  assert.deepEqual(Array.from(h.api.state.messages.great, m => m.id), ["old", "new"]);
+});
+
+test("이전 방에서 늦게 도착한 스냅샷은 현재 방을 덮어쓰지 않는다", () => {
+  const h = app();
+  const { listeners } = firestore(h);
+  h.api.subscribeRoom();
+  h.api.switchRoom("command");
+  listeners[1].next(snapshot("command-message"));
+  listeners[0].next(snapshot("late-great-message"));
+  assert.equal(h.api.state.messages.command[0].id, "command-message");
+});
+
+test("방마다 초안을 따로 유지하고 빠른 템플릿을 눌러도 기존 내용을 보존한다", async () => {
+  const h = app();
+  const input = h.element("#composerInput");
+  input.value = "대회의실 초안";
+  h.api.saveDraft();
+  h.api.switchRoom("command");
+  assert.equal(input.value, "");
+  input.value = "지휘실 초안";
+  h.api.addComposerText("오늘 일정 알려줘");
+  assert.equal(input.value, "지휘실 초안\n오늘 일정 알려줘");
+  h.api.switchRoom("great");
+  assert.equal(input.value, "대회의실 초안");
+  await h.api.sendMessage();
+  h.api.switchRoom("command");
+  assert.equal(input.value, "지휘실 초안\n오늘 일정 알려줘");
+  h.api.switchRoom("great");
+  assert.equal(input.value, "");
+});
+
+test("연결 해제는 모든 구독과 타이머를 정리하고 로컬 기록을 복원한다", () => {
+  const h = app();
+  const { listeners } = firestore(h);
+  h.api.store.set(h.api.KEYS.messages, { great: [{ id: "local" }] });
+  h.api.subscribeRoom();
+  h.api.subscribeOffice();
+  h.api.subscribePresence();
+  assert.equal(h.intervals.size, 1);
+  h.api.teardownFirebase();
+  assert.ok(listeners.every(l => l.stopped));
+  assert.equal(h.intervals.size, 0);
+  assert.equal(h.api.state.messages.great[0].id, "local");
+  listeners[0].next(snapshot("late-remote"));
+  assert.equal(h.api.state.messages.great[0].id, "local");
+  assert.equal(h.api.state.fb.db, null);
+});
+
+test("전송 완료 전 방을 바꿔도 AI 요청과 답변은 원래 방에 남는다", async () => {
+  const h = app();
+  const { fs, writes } = firestore(h);
+  const pending = deferred();
+  fs.setDoc = async (path, payload) => {
+    writes.push({ path, payload });
+    if (writes.length === 1) await pending.promise;
+    return { id: `saved-${writes.length}` };
+  };
+  h.api.state.worker.url = "https://worker.example";
+  let request;
+  const answered = deferred();
+  h.c.fetch = async (_url, options) => {
+    request = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ replies: [{ senderId: "gpt", text: "답변" }] }) };
+  };
+  const originalAdd = fs.setDoc;
+  fs.setDoc = async (...args) => {
+    const result = await originalAdd(...args);
+    if (writes.length === 2) answered.resolve();
+    return result;
+  };
+  h.element("#composerInput").value = "@GPT 정리해 줘";
+  const send = h.api.sendMessage();
+  h.api.state.room = "command";
+  pending.resolve();
+  await send;
+  await answered.promise;
+  assert.equal(request.roomName, "대회의실");
+  assert.equal(writes.length, 2);
+  assert.ok(writes.every(w => w.path.startsWith("rooms/great/messages/")));
+  assert.equal(writes[1].payload.replyToId, writes[0].path.split("/").pop());
+});
+
+test("전송 실패 후 방을 바꿔도 임시 기록은 원래 방에 저장된다", async () => {
+  const h = app();
+  const { fs, listeners } = firestore(h);
+  const pending = deferred();
+  fs.setDoc = async () => { await pending.promise; throw new Error("모의 전송 실패"); };
+  h.element("#composerInput").value = "실패한 메시지";
+  const send = h.api.sendMessage();
+  h.api.state.room = "command";
+  pending.resolve();
+  await send;
+  assert.ok(h.api.messagesForRoom("great").some(m => m.text === "실패한 메시지" && m.failed));
+  assert.ok(!h.api.messagesForRoom("command").some(m => m.text === "실패한 메시지"));
+  h.api.switchRoom("great");
+  listeners.at(-1).next(snapshot("remote"));
+  const failed = h.api.messagesForRoom("great").find(message => message.failed);
+  h.api.recoverFailedMessage(failed.id);
+  assert.equal(h.element("#composerInput").value, "실패한 메시지");
+});
+
+test("내 메시지는 전송 즉시 맨 아래에 보이고 스냅샷과 중복되지 않는다", async () => {
+  const h = app();
+  const { listeners, fs, writes } = firestore(h);
+  const pending = deferred();
+  fs.setDoc = async (path, payload) => {
+    writes.push({ path, payload });
+    await pending.promise;
+  };
+  h.api.subscribeRoom();
+  const { next } = listeners[0];
+  next(snapshot("older"));
+  h.api.state.mentionOnly = true;
+  h.element("#composerInput").value = "마지막으로 보낸 내 메시지";
+  const sending = h.api.sendMessage();
+  assert.equal(h.api.state.mentionOnly, false);
+  const latest = h.api.messagesForRoom("great").at(-1);
+  assert.equal(latest.text, "마지막으로 보낸 내 메시지");
+  next(snapshot("older"));
+  assert.equal(h.api.messagesForRoom("great").at(-1).id, latest.id);
+  assert.equal(writes[0].path.split("/").pop(), latest.id);
+  next({ docs: [...snapshot(latest.id, Date.now()).docs, ...snapshot("older").docs] });
+  assert.deepEqual(Array.from(h.api.messagesForRoom("great"), m => m.id), ["older", latest.id]);
+  pending.resolve();
+  await sending;
+});
+
+test("Enter 연타는 전송 중인 메시지의 중복 요청을 만들지 않는다", async () => {
+  const h = app();
+  const { fs, writes } = firestore(h);
+  const pending = deferred();
+  fs.setDoc = async (...args) => { writes.push(args); await pending.promise; return { id: "saved" }; };
+  h.element("#composerInput").value = "첫 메시지";
+  const first = h.api.sendMessage();
+  h.element("#composerInput").value = "다음 초안";
+  await h.api.sendMessage();
+  assert.equal(writes.length, 1);
+  assert.equal(h.element("#composerInput").value, "다음 초안");
+  pending.resolve();
+  await first;
+});
+
+test("같은 AI의 동시 요청 중 하나가 끝나도 작성 표시를 유지한다", async () => {
+  const h = app();
+  h.api.state.worker.url = "https://worker.example";
+  const requests = [deferred(), deferred()];
+  let i = 0;
+  h.c.fetch = () => requests[i++].promise;
+  const msg = { id: "request", senderId: "me", text: "@GPT 안녕" };
+  const a = h.api.maybeAiReply(msg);
+  const b = h.api.maybeAiReply(msg);
+  const response = () => ({ ok: true, json: async () => ({ replies: [] }) });
+  requests[0].resolve(response());
+  await a;
+  assert.deepEqual(Array.from(h.api.state.aiPendingNames), ["GPT"]);
+  requests[1].resolve(response());
+  await b;
+  assert.equal(h.api.state.aiPendingNames.length, 0);
+});
+
+test("전원 호출은 두 AI 요청을 동시에 시작하고 먼저 받은 답변을 표시한다", async () => {
+  const h = app();
+  h.api.state.worker.url = "https://worker.example";
+  const slow = deferred();
+  const requests = [];
+  h.c.fetch = async (_url, { body }) => {
+    const { target } = JSON.parse(body);
+    requests.push(target);
+    if (target === "claude") return slow.promise;
+    return Response.json({ replies: [{ senderId: "gpt", text: "먼저 도착한 답변" }] });
+  };
+  const replies = h.api.maybeAiReply({ id: "all", senderId: "me", text: "@all 확인해 줘" });
+  assert.deepEqual(requests, ["gpt", "claude"]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(h.api.state.messages.great.some(m => m.text === "먼저 도착한 답변"));
+  assert.deepEqual(Array.from(h.api.state.aiPendingNames), ["Claude"]);
+  slow.resolve(Response.json({ replies: [{ senderId: "claude", text: "나중에 도착한 답변" }] }));
+  await replies;
+  assert.ok(h.api.state.messages.great.some(m => m.text === "나중에 도착한 답변"));
+  assert.equal(h.api.state.aiPendingNames.length, 0);
+});
+
+test("Firebase 설정의 URL은 주석으로 지워지지 않는다", () => {
+  const h = app();
+  const config = h.api.parseConfigText(`{
+    // Firebase 설정
+    apiKey: 'test', projectId: 'office', appId: 'app',
+    authDomain: 'https://example.test', /* 주석 */
+  }`);
+  assert.equal(config.authDomain, "https://example.test");
+});
+
+test("실시간 대시보드·캘린더·채널 필드는 HTML로 실행되지 않는다", () => {
+  const h = app();
+  const payload = '\"><strong>표시 문자열</strong>';
+  const data = h.c.window.AI_OFFICE_DATA;
+  data.dashboard[0].icon = payload;
+  data.dashboard[0].tone = payload;
+  data.kpis[0].tone = payload;
+  data.calendar[0].weekday = payload;
+  data.calendar[0].items[0].tone = payload;
+  h.api.state.channels = [{ icon: payload, tone: payload }];
+  h.api.state.limits = [];
+  h.api.renderDashboard();
+  h.api.renderCalendar();
+  h.api.renderLimits();
+  for (const id of ["#dashboardBody", "#calendarBody", "#limitsBody"]) {
+    const html = h.element(id).innerHTML;
+    assert.ok(!html.includes("<strong>표시 문자열"));
+    assert.ok(html.includes("&lt;strong"));
+  }
+});
+
+test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 않는다", async () => {
+  const handlers = {};
+  const deleted = [];
+  const c = vm.createContext({
+    self: { addEventListener: (event, handler) => { handlers[event] = handler; },
+      clients: { claim() {} } },
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.7"],
+      delete: async key => deleted.push(key) }
+  });
+  vm.runInContext(read("sw.js"), c);
+  let done;
+  handlers.activate({ waitUntil: promise => { done = promise; } });
+  await done;
+  assert.deepEqual(deleted, ["digitalnomad-office-v1.6.1"]);
+});
+
+const workerContext = vm.createContext({ Response, URL, AbortController, setTimeout, clearTimeout });
+vm.runInContext(read("cloudflare-worker.js").replace("export default", "globalThis.worker ="), workerContext);
+const worker = workerContext.worker;
+
+test("잘못된 Worker 입력은 외부 AI 호출 전에 400으로 거부한다", async () => {
+  workerContext.fetch = () => { throw new Error("외부 API를 호출하면 안 됩니다"); };
+  for (const body of [null, [], { target: "typo", userText: "안녕" }, { userText: { text: "안녕" } }]) {
+    const response = await worker.fetch(new Request("https://worker.example/chat", {
+      method: "POST", body: JSON.stringify(body)
+    }), { OPENAI_API_KEY: "mock", ANTHROPIC_API_KEY: "mock" });
+    assert.equal(response.status, 400);
+  }
+});
+
+test("로컬 호스트여도 허용되지 않은 프로토콜의 Origin은 거부한다", async () => {
+  const response = await worker.fetch(new Request("https://worker.example/health", {
+    headers: { Origin: "ftp://localhost" }
+  }), {});
+  assert.equal(response.status, 403);
+});
+
+test("두 AI 중 하나가 실패해도 성공한 답변을 반환한다", async () => {
+  workerContext.fetch = async url => url.includes("openai.com")
+    ? Response.json({ choices: [{ message: { content: "GPT 답변" } }] })
+    : Response.json({ error: { message: "모의 한도 초과" } }, { status: 429 });
+  const response = await worker.fetch(new Request("https://worker.example/chat", {
+    method: "POST", body: JSON.stringify({ target: "both", userText: "안녕" })
+  }), { OPENAI_API_KEY: "mock", ANTHROPIC_API_KEY: "mock" });
+  const data = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(data.replies[0].senderId, "gpt");
+  assert.equal(data.errors[0].target, "claude");
+});

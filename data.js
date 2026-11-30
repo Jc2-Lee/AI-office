@@ -74,18 +74,21 @@ window.AI_OFFICE_DATA = {
 
   rooms: [
     {
-      id: "great", name: "대회의실", emoji: "🏛️", desc: "디지털노마드 · 공모전",
-      note: "디지털노마드 프로젝트 안건을 올리고 결론을 남기는 방",
+      id: "great", name: "대회의실", emoji: "🏛️", purpose: "논의·결정", desc: "팀과 방향을 정하는 곳",
+      note: "프로젝트 안건을 함께 논의하고 결정한 내용을 남겨요.",
+      example: "이번 주 공모전에 낼 주제를 정하자",
       members: ["me", "pickle", "subphone", "sub2", "sub3", "claude", "gpt", "muse"], on: 8
     },
     {
-      id: "command", name: "지휘실", emoji: "🩵", desc: "부업 · 자동화 지시",
-      note: "부업 채널·자동화 지시를 내리고 결과를 보고받는 방",
+      id: "command", name: "지휘실", emoji: "🩵", purpose: "지시·보고", desc: "일을 맡기고 보고받는 곳",
+      note: "담당 AI에게 일을 맡기고 진행 상황과 결과를 받아요.",
+      example: "@피클 크몽 재심사 결과 확인해 줘",
       members: ["me", "pickle", "subphone", "gpt"], on: 4
     },
     {
-      id: "lounge", name: "라운지", emoji: "☕", desc: "자유 메모 · 잡담",
-      note: "가벼운 메모와 잡담. 결정은 대회의실·지휘실에 남겨요",
+      id: "lounge", name: "라운지", emoji: "☕", purpose: "아이디어·잡담", desc: "가볍게 생각을 나누는 곳",
+      note: "떠오른 아이디어나 메모를 부담 없이 공유해요.",
+      example: "이런 쇼츠 아이디어 어때?",
       members: ["me", "pickle", "muse", "claude"], on: 4
     }
   ],
