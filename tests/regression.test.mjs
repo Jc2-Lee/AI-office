@@ -206,6 +206,28 @@ test("같은 AI의 동시 요청 중 하나가 끝나도 작성 표시를 유지
   assert.equal(h.api.state.aiPendingNames.length, 0);
 });
 
+test("전원 호출은 두 AI 요청을 동시에 시작하고 먼저 받은 답변을 표시한다", async () => {
+  const h = app();
+  h.api.state.worker.url = "https://worker.example";
+  const slow = deferred();
+  const requests = [];
+  h.c.fetch = async (_url, { body }) => {
+    const { target } = JSON.parse(body);
+    requests.push(target);
+    if (target === "claude") return slow.promise;
+    return Response.json({ replies: [{ senderId: "gpt", text: "먼저 도착한 답변" }] });
+  };
+  const replies = h.api.maybeAiReply({ id: "all", senderId: "me", text: "@all 확인해 줘" });
+  assert.deepEqual(requests, ["gpt", "claude"]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(h.api.state.messages.great.some(m => m.text === "먼저 도착한 답변"));
+  assert.deepEqual(Array.from(h.api.state.aiPendingNames), ["Claude"]);
+  slow.resolve(Response.json({ replies: [{ senderId: "claude", text: "나중에 도착한 답변" }] }));
+  await replies;
+  assert.ok(h.api.state.messages.great.some(m => m.text === "나중에 도착한 답변"));
+  assert.equal(h.api.state.aiPendingNames.length, 0);
+});
+
 test("Firebase 설정의 URL은 주석으로 지워지지 않는다", () => {
   const h = app();
   const config = h.api.parseConfigText(`{
@@ -243,7 +265,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.3"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.4"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);

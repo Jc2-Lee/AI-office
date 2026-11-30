@@ -535,16 +535,16 @@ function maybeAiReply(userMsg, roomId = state.room) {
   if (userMsg.senderId !== "me") return; // AI 대신 말하기로 보낸 메시지는 제외
   const targets = detectAiTargets(userMsg.text);
   if (!w.url) {
-    // 예전에는 여기서 조용히 끝나서 "불러도 대답이 없는" 것처럼 보였습니다.
-    if (targets.length && !AI_CALL_ALL.test(userMsg.text)) {
-      toast(`${targets.map(t => AI_NAME[t]).join(" · ")} 호출됨 · PC 감시기가 켜져 있으면 1분 안에 답해요`, 3600);
+    if (targets.length) {
+      toast(state.fb.status === "live"
+        ? "호출을 남겼어요. GPT·Claude는 PC 감시기가 이 방을 확인하면 답해요."
+        : "이 기기에 저장했어요. AI를 부르려면 연결 설정을 확인해 주세요.", 4000);
     }
     return;
   }
   if (!targets.length && !w.auto) return;
 
-  const target = targets.length === 2 ? "both" : (targets[0] || "both");
-  const names = target === "both" ? ["GPT", "Claude"] : [AI_NAME[target]];
+  const requested = targets.length ? targets : ["gpt", "claude"];
   const history = (state.messages[roomId] || [])
     .filter(m => m.id !== userMsg.id && !m.failed)
     .slice(-10)
@@ -554,16 +554,25 @@ function maybeAiReply(userMsg, roomId = state.room) {
     }))
     .filter(m => m.text);
 
-  names.forEach(n => { state.aiPendingCounts[n] = (state.aiPendingCounts[n] || 0) + 1; });
+  requested.forEach(target => {
+    const name = AI_NAME[target];
+    state.aiPendingCounts[name] = (state.aiPendingCounts[name] || 0) + 1;
+  });
   state.aiPendingNames = Object.keys(state.aiPendingCounts);
   setAiTyping(state.aiPendingNames);
 
+  // Let each reply appear as soon as its own request finishes.
+  return Promise.all(requested.map(target => receiveWorkerReply(target, userMsg, history, roomId)));
+}
+
+function receiveWorkerReply(target, userMsg, history, roomId) {
+  const name = AI_NAME[target];
   return callWorker(target, userMsg.text, history, roomId).then(async data => {
     const replies = Array.isArray(data.replies) ? data.replies : [];
     const errors = Array.isArray(data.errors) ? data.errors : [];
     for (const r of replies) {
       if (!r || !r.text) continue;
-      const senderId = r.senderId || r.target || "gpt";
+      const senderId = r.senderId || r.target || target;
       const aiMsg = {
         id: uid(),
         senderId,
@@ -599,11 +608,9 @@ function maybeAiReply(userMsg, roomId = state.room) {
       toast(`${replies.map(r => r.senderName || "AI").join(" · ")} 답변 도착${ms ? ` · ${(ms / 1000).toFixed(1)}초` : ""}`, 1700);
     }
   }).catch(e => {
-    toast(`AI 응답 실패 — ${e.message}`, 5600);
+    toast(`${name} 응답 실패 — ${e.message}`, 5600);
   }).finally(() => {
-    names.forEach(n => {
-      if (--state.aiPendingCounts[n] <= 0) delete state.aiPendingCounts[n];
-    });
+    if (--state.aiPendingCounts[name] <= 0) delete state.aiPendingCounts[name];
     state.aiPendingNames = Object.keys(state.aiPendingCounts);
     setAiTyping(state.aiPendingNames);
     // 작성 표시가 사라지며 채팅 영역이 커지므로 다시 맨 아래로
@@ -762,7 +769,7 @@ function renderMessages() {
         <div class="chat-welcome">
           <div class="cw-emoji">${r.emoji}</div>
           <div class="cw-title">${esc(r.name)}에 오셨습니다</div>
-          <div class="cw-desc">${esc(r.note)}<br>@all 로 첫 지시를 남기면 6명이 함께 봅니다.</div>
+          <div class="cw-desc">${esc(r.note)}<br>@all 을 쓰면 전체 호출을 남겨요. 답변은 연결된 AI가 보내요.</div>
           <div class="cw-chips">
             <button class="cw-chip" data-quick="@all 오늘 할 일 세 가지로 정리해 줘" type="button">@all 오늘 할 일 정리</button>
             <button class="cw-chip" data-quick="@피클 아침 브리핑 요약해 줘" type="button">@피클 브리핑</button>
