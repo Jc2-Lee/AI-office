@@ -203,14 +203,17 @@ test("선택·전체 삭제와 복원은 두 기기에 반영되고 새 글과 �
   for (const h of clients) {
     const { fs } = firestore(h);
     fs.onSnapshot = (_ref, next) => { observers.push(next); next(snap()); return () => {}; };
-    fs.runTransaction = async (_db, callback) => {
-      let patch;
-      const result = await callback({ get: async () => snap(), set: (_ref, value, options) => {
-        assert.equal(options.merge, true); patch = value;
-      } });
-      data = { ...data, ...patch };
+    fs.arrayUnion = (...ids) => ({ union: ids });
+    fs.serverTimestamp = () => Date.now();
+    fs.setDoc = async (_ref, patch, options) => {
+      for (const [field, value] of Object.entries(patch)) {
+        if (options.mergeFields) data[field] = value;
+        else {
+          assert.equal(options.merge, true);
+          data[field] = { ...data[field], ...value, ids: [...new Set([...(data[field]?.ids || []), ...value.ids.union])] };
+        }
+      }
       observers.forEach(next => next(snap()));
-      return result;
     };
     h.api.state.messages = {
       great: [{ id: "one", text: "지울 글", createdAt: 1000 }, { id: "two", text: "남길 글", createdAt: 2000 }],
@@ -225,7 +228,7 @@ test("선택·전체 삭제와 복원은 두 기기에 반영되고 새 글과 �
   }
   // 다른 기기에서 추가 선택 삭제해도 앞의 삭제 기록을 유지한다.
   await clients[1].api.updateSharedHistory("great", "selected", ["two"]);
-  assert.deepEqual(JSON.parse(data._chatHistory_great).ids, ["one", "two"]);
+  assert.deepEqual(data._chatHistory_great.ids, ["one", "two"]);
   await clients[0].api.updateSharedHistory("great", "all", ["one", "two"]);
   for (const h of clients) {
     h.api.state.messages.great.push({ id: "new", text: "삭제 후 새 글", createdAt: Date.now() + 5000 });
@@ -240,7 +243,8 @@ test("공통 삭제 실패는 화면 기록을 지우지 않는다", async () =>
   const h = app();
   const { fs } = firestore(h);
   h.api.state.messages.great = [{ id: "keep", createdAt: 1000 }];
-  fs.runTransaction = async () => { throw new Error("권한 거부"); };
+  fs.arrayUnion = (...ids) => ids;
+  fs.setDoc = async () => { throw new Error("권한 거부"); };
   await assert.rejects(h.api.updateSharedHistory("great", "selected", ["keep"]));
   assert.equal(h.api.visibleRoomMessages("great").length, 1);
 });

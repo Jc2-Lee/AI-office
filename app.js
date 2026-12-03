@@ -988,7 +988,7 @@ function changeRoomHistory(roomId, clear) {
 function normalizeChatHistory(value) {
   const parsed = parseJsonField(value);
   return {
-    before: Number.isFinite(parsed?.before) && parsed.before > 0 ? parsed.before : 0,
+    before: messageTimestamp(parsed?.before),
     ids: Array.isArray(parsed?.ids) ? parsed.ids.filter(id => typeof id === "string") : []
   };
 }
@@ -1017,19 +1017,14 @@ async function updateSharedHistory(roomId, action, ids = []) {
   const db = state.fb.db, fs = window.__aiOfficeFs;
   const ref = fs.doc(db, "office", "dashboard");
   const field = `_chatHistory_${roomId}`;
-  const at = Date.now();
-  const result = await fs.runTransaction(db, async transaction => {
-    const snap = await transaction.get(ref);
-    const previous = normalizeChatHistory(snap.exists() ? snap.data()[field] : null);
-    const history = action === "restore" ? {} : {
-      before: action === "all" ? Math.max(previous.before || 0, at) : (previous.before || 0),
-      ids: [...new Set([...(previous.ids || []), ...ids])]
-    };
-    transaction.set(ref, { [field]: JSON.stringify(history) }, { merge: true });
-    return history;
-  });
+  if (action === "restore") {
+    await fs.setDoc(ref, { [field]: {} }, { mergeFields: [field] });
+  } else {
+    const history = { ids: fs.arrayUnion(...ids) };
+    if (action === "all") history.before = fs.serverTimestamp();
+    await fs.setDoc(ref, { [field]: history }, { merge: true });
+  }
   if (state.fb.db === db) {
-    state.sharedHistory[roomId] = result;
     renderMessages();
     updateChatFade();
   }
