@@ -84,6 +84,8 @@ test("전체 호출은 피클들과 뮤즈를 포함한 등록 멤버 ID를 멘�
   assert.equal(h.api.parseMentions("보고서에 전원이라는 단어가 있어요").length, 0);
   assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈10")), ["muse10"]);
   assert.deepEqual(Array.from(h.api.parseMentions("@보리")), ["subphone"]);
+  h.c.window.AI_OFFICE_DATA.members.find(member => member.id === "muse").name = "기존 별명";
+  assert.ok(h.api.parseMentions("@뮤즈1").includes("muse"));
 });
 
 test("계정별 연결 확인은 자기 ID와 확인글이 함께 일치해야 한다", () => {
@@ -445,7 +447,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.9"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.10"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
