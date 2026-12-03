@@ -346,6 +346,13 @@ h1, h2, h3, p { margin: 0; }
 .date-divider span { font-size: 10.5px; font-weight: 700; color: var(--muted); letter-spacing: .04em; }
 
 .message { display: flex; gap: 9px; align-items: flex-start; animation: rise .28s ease both; }
+.message-select { display: grid; place-items: center; min-width: 32px; min-height: 44px; flex-shrink: 0; }
+.message-select input { width: 22px; height: 22px; accent-color: var(--brown); }
+.chat-selection { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 12px; background: var(--card-soft); border-bottom: 1px solid var(--line); font-size: 13px; }
+.chat-selection span { margin-right: auto; }
+.chat-selection button { min-height: 44px; padding: 5px 8px; color: var(--brown); }
+.chat-selection button:disabled { opacity: .4; }
+#roomHistoryBtn, #chatSearchBtn { min-height: 40px; }
 @keyframes rise { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
 .msg-avatar {
   width: 40px; height: 40px; border-radius: 14px; flex-shrink: 0;

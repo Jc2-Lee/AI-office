@@ -55,6 +55,12 @@ const state = {
   mentionOnly: false,
   roomMentionFilters: {},
   threadId: "",
+  selectingMessages: false,
+  selectedMessages: new Set(),
+  sharedHistory: {},
+  historyReady: true,
+  historyBusy: false,
+  historyUnsub: null,
   retrying: new Set(),
   fb: { config: null, db: null, app: null, unsub: null, status: "local", error: "", projectId: "" },
   limits: [],
@@ -319,7 +325,9 @@ async function initFirebase(config) {
     state.fb.error = "";
     // 실시간 모드에서는 샘플 메시지를 비우고 실제 데이터만 보여줍니다.
     state.messages = {};
+    state.historyReady = false;
     renderMessages();
+    subscribeSharedHistory();
     subscribeRoom();
     renderModeBadge();
     return true;
@@ -338,6 +346,10 @@ async function initFirebase(config) {
 function teardownFirebase() {
   state.fb.generation = (state.fb.generation || 0) + 1;
   if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} }
+  if (state.historyUnsub) { try { state.historyUnsub(); } catch (e) {} }
+  state.historyUnsub = null;
+  state.sharedHistory = {};
+  state.historyReady = true;
   (state.office.unsubs || []).forEach(u => { try { u(); } catch (e) {} });
   state.office.unsubs = [];
   (state.presenceUnsubs || []).forEach(u => { try { u(); } catch (e) {} });
@@ -947,7 +959,11 @@ function roomClearKey(roomId) {
 }
 
 function visibleRoomMessages(roomId) {
-  const messages = messagesForRoom(roomId);
+  if (state.fb.db && !state.historyReady) return [];
+  const shared = state.fb.db ? state.sharedHistory[roomId] : null;
+  const deletedIds = new Set(shared?.ids || []);
+  const messages = messagesForRoom(roomId).filter(message =>
+    !deletedIds.has(message.id) && (!shared?.before || message.createdAt > shared.before));
   const cleared = store.get(KEYS.clearedRooms, {})[roomClearKey(roomId)];
   if (!cleared) return messages;
   const hiddenIds = new Set(cleared.ids);
@@ -969,22 +985,105 @@ function changeRoomHistory(roomId, clear) {
   }
 }
 
+function normalizeChatHistory(value) {
+  const parsed = parseJsonField(value);
+  return {
+    before: Number.isFinite(parsed?.before) && parsed.before > 0 ? parsed.before : 0,
+    ids: Array.isArray(parsed?.ids) ? parsed.ids.filter(id => typeof id === "string") : []
+  };
+}
+
+function subscribeSharedHistory() {
+  const db = state.fb.db, fs = window.__aiOfficeFs;
+  state.historyUnsub = fs.onSnapshot(fs.doc(db, "office", "dashboard"), snap => {
+    if (state.fb.db !== db) return;
+    const first = !state.historyReady;
+    const data = snap.exists() ? snap.data() : {};
+    state.sharedHistory = Object.fromEntries(DATA.rooms.map(room => [room.id,
+      normalizeChatHistory(data[`_chatHistory_${room.id}`])]));
+    state.historyReady = true;
+    renderMessages();
+    if (first) revealNewMessages(new Set(visibleRoomMessages(state.room).slice(0, -1).map(message => message.id)));
+    updateChatFade();
+  }, err => {
+    if (state.fb.db !== db) return;
+    console.warn("[AI Office] 대화 삭제 동기화 실패:", err);
+    toast("삭제 기록을 불러오지 못했어요. 새로고침해 주세요.");
+  });
+}
+
+async function updateSharedHistory(roomId, action, ids = []) {
+  if (!state.fb.db || !state.historyReady) throw new Error("실시간 연결을 확인해 주세요.");
+  const db = state.fb.db, fs = window.__aiOfficeFs;
+  const ref = fs.doc(db, "office", "dashboard");
+  const field = `_chatHistory_${roomId}`;
+  const at = Date.now();
+  const result = await fs.runTransaction(db, async transaction => {
+    const snap = await transaction.get(ref);
+    const previous = normalizeChatHistory(snap.exists() ? snap.data()[field] : null);
+    const history = action === "restore" ? {} : {
+      before: action === "all" ? Math.max(previous.before || 0, at) : (previous.before || 0),
+      ids: [...new Set([...(previous.ids || []), ...ids])]
+    };
+    transaction.set(ref, { [field]: JSON.stringify(history) }, { merge: true });
+    return history;
+  });
+  if (state.fb.db === db) {
+    state.sharedHistory[roomId] = result;
+    renderMessages();
+    updateChatFade();
+  }
+}
+
+async function deleteRoomMessages(action) {
+  if (state.historyBusy) return;
+  const roomId = state.room, room = roomById(roomId);
+  const ids = action === "all" ? visibleRoomMessages(roomId).map(message => message.id) : [...state.selectedMessages];
+  if (!ids.length) return;
+  const scope = state.fb.db ? "모든 기기에서" : "이 기기에서";
+  if (!window.confirm(`${room.name} ${action === "all" ? "전체 대화" : `선택한 대화 ${ids.length}개`}를 ${scope} 삭제할까요? 대화 삭제 메뉴에서 복원할 수 있어요.`)) return;
+  state.historyBusy = true;
+  $("#chatDeleteSelected").disabled = true;
+  try {
+    if (state.fb.db) await updateSharedHistory(roomId, action, ids);
+    else {
+      const records = store.get(KEYS.clearedRooms, {}), key = roomClearKey(roomId);
+      const previous = records[key] || {};
+      records[key] = { at: action === "all" ? Date.now() : (previous.at || 0), ids: [...new Set([...(previous.ids || []), ...ids])] };
+      store.set(KEYS.clearedRooms, records);
+    }
+    state.selectingMessages = false;
+    state.selectedMessages.clear();
+    closeSheets();
+    renderMessages();
+    toast(`${scope} 대화를 삭제했어요.`);
+  } catch (err) { toast("삭제하지 못했어요. 연결을 확인하고 다시 시도해 주세요."); }
+  finally { state.historyBusy = false; renderMessageSelection(); }
+}
+
 function openRoomHistory() {
   const room = roomById(state.room);
   const cleared = store.get(KEYS.clearedRooms, {})[roomClearKey(room.id)];
   $("#roomHistoryTitle").textContent = `${room.name} 대화 관리`;
   $("#roomHistoryClear").disabled = !visibleRoomMessages(room.id).length;
-  $("#roomHistoryRestore").hidden = !cleared;
-  $("#roomHistoryClear").onclick = () => {
-    if (!window.confirm(`${room.name}의 지금까지 대화를 이 기기에서 숨길까요?`)) return;
-    changeRoomHistory(room.id, true);
-    closeSheets();
-    toast("기존 대화를 숨겼어요. 대화 관리에서 다시 볼 수 있어요.");
-  };
-  $("#roomHistoryRestore").onclick = () => {
-    changeRoomHistory(room.id, false);
-    closeSheets();
-    toast("이전 대화를 다시 표시했어요.");
+  const shared = state.sharedHistory[room.id];
+  $("#roomHistoryHint").textContent = state.fb.db
+    ? "현재 방에서 삭제한 대화는 PC·폰에 함께 반영됩니다. 원본은 보관되며 복원할 수 있어요."
+    : "로컬 모드에서는 이 기기에만 적용됩니다. PC·폰 공통 삭제는 실시간 연결 후 사용할 수 있어요.";
+  $("#roomHistorySelect").disabled = !visibleRoomMessages(room.id).length;
+  $("#roomHistoryRestore").hidden = !cleared && !shared?.before && !shared?.ids?.length;
+  $("#roomHistoryClear").onclick = () => deleteRoomMessages("all");
+  $("#roomHistoryRestore").onclick = async () => {
+    if (state.historyBusy) return;
+    if (!window.confirm(`${room.name}의 삭제한 대화를 ${state.fb.db ? "모든 기기에서" : "이 기기에서"} 복원할까요?`)) return;
+    state.historyBusy = true;
+    try {
+      if (state.fb.db) await updateSharedHistory(room.id, "restore");
+      changeRoomHistory(room.id, false);
+      closeSheets();
+      toast("삭제한 대화를 복원했어요.");
+    } catch (err) { toast("복원하지 못했어요. 연결을 확인해 주세요."); }
+    finally { state.historyBusy = false; }
   };
   openSheet("#roomHistorySheet");
 }
@@ -1020,7 +1119,16 @@ function jumpToReplySource(id) {
   source.scrollIntoView({ block: "center" });
 }
 
+function renderMessageSelection() {
+  const visibleIds = new Set(visibleRoomMessages(state.room).map(message => message.id));
+  for (const id of state.selectedMessages) if (!visibleIds.has(id)) state.selectedMessages.delete(id);
+  $("#chatSelection").hidden = !state.selectingMessages;
+  $("#chatSelectionCount").textContent = `${state.selectedMessages.size}개 선택`;
+  $("#chatDeleteSelected").disabled = state.historyBusy || !state.selectedMessages.size;
+}
+
 function renderMessages() {
+  renderMessageSelection();
   renderCallWaits();
   if (!$("#agentStatusSheet").hidden) renderAgentStatus();
   const scroll = $("#chatScroll");
@@ -1068,10 +1176,19 @@ function renderMessageList() {
     } else if (state.mentionOnly) {
       box.innerHTML = `<div class="chat-empty">아직 멘션된 메시지가 없어요.<br>@all 로 지시를 남겨 보세요.</div>`;
     } else {
+    if (state.fb.db && !state.historyReady) {
+      box.innerHTML = '<div class="chat-empty">대화 기록 동기화 중…</div>';
+      return;
+    }
+    const shared = state.sharedHistory[state.room];
+    if (state.fb.db && (shared?.before || shared?.ids?.length)) {
+      box.innerHTML = '<div class="chat-empty">삭제한 대화는 모든 기기에서 표시되지 않아요.<br>새 메시지는 여기에 표시됩니다.</div>';
+      return;
+    }
     const workerOn = workerReady();
       const cleared = store.get(KEYS.clearedRooms, {})[roomClearKey(state.room)];
       if (cleared) {
-        box.innerHTML = '<div class="chat-empty">이 기기에서 기존 대화를 숨겼어요.<br>이제 새 메시지가 여기에 표시돼요.</div>';
+        box.innerHTML = '<div class="chat-empty">이 기기에서 대화를 삭제했어요.<br>새 메시지는 여기에 표시됩니다.</div>';
         return;
       }
       box.innerHTML = `
@@ -1124,6 +1241,7 @@ function renderMessageList() {
       </button>` : m.replyToId ? '<div class="msg-reply-unavailable">현재 대화에서 원문을 볼 수 없어요</div>' : "";
     return `${divider}
       <div class="message ${mine ? "mine" : ""}" data-id="${esc(m.id)}" tabindex="-1">
+        ${state.selectingMessages ? `<label class="message-select"><input type="checkbox" data-select-message="${esc(m.id)}" aria-label="${esc(name)} 메시지 선택" ${state.selectedMessages.has(m.id) ? "checked" : ""}></label>` : ""}
         <div class="msg-avatar avatar-${color}">${esc(mem.avatarText || name.slice(0, 1))}</div>
         <div class="msg-body">
           <div class="msg-top">
@@ -1183,6 +1301,8 @@ function switchRoom(roomId) {
   state.roomAttachments[state.room] = state.pendingAttachment;
   state.room = roomId;
   state.threadId = "";
+  state.selectingMessages = false;
+  state.selectedMessages.clear();
   setChatSearch(false);
   setMentionFilter(Boolean(state.roomMentionFilters[roomId]));
   updateAiTyping();
@@ -2230,6 +2350,31 @@ function bindEvents() {
 
   $("#plusBtn").addEventListener("click", openPlusSheet);
   $("#roomHistoryBtn").addEventListener("click", openRoomHistory);
+  $("#chatDeleteSelected").addEventListener("click", () => deleteRoomMessages("selected"));
+  $("#roomHistorySelect").addEventListener("click", () => {
+    state.selectingMessages = true;
+    state.selectedMessages.clear();
+    closeSheets();
+    renderMessages();
+  });
+  $("#chatSelectionCancel").addEventListener("click", () => {
+    state.selectingMessages = false;
+    state.selectedMessages.clear();
+    renderMessages();
+  });
+  $("#chatSelectAll").addEventListener("click", () => {
+    const ids = $$("[data-select-message]", $("#chatList")).map(input => input.dataset.selectMessage);
+    const allSelected = ids.every(id => state.selectedMessages.has(id));
+    ids.forEach(id => allSelected ? state.selectedMessages.delete(id) : state.selectedMessages.add(id));
+    renderMessages();
+  });
+  $("#chatList").addEventListener("change", event => {
+    const input = event.target.closest("[data-select-message]");
+    if (!input) return;
+    if (input.checked) state.selectedMessages.add(input.dataset.selectMessage);
+    else state.selectedMessages.delete(input.dataset.selectMessage);
+    renderMessageSelection();
+  });
   $("#sheetBackdrop").addEventListener("click", () => closeSheets());
   $$("[data-close-sheet]").forEach(b => b.addEventListener("click", () => closeSheets()));
 

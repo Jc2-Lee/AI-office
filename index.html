@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="64x64" href="./assets/icons/favicon-64.png" />
 <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
 <link rel="preload" href="./assets/fonts/Pretendard-Regular.woff" as="font" type="font/woff" crossorigin />
-<link rel="stylesheet" href="./styles.css?v=1.6.14" />
+<link rel="stylesheet" href="./styles.css?v=1.6.15" />
 </head>
 <body>
 <div class="app" id="app">
@@ -64,7 +64,7 @@
           <span id="roomStatusText">팀과 방향을 정하는 곳</span>
           <button hidden class="mention-filter" id="mentionFilter" type="button" title="멘션된 메시지만 보기" aria-pressed="false">@ 멘션만</button>
           <button class="room-history-btn" id="chatSearchBtn" type="button" aria-expanded="false" aria-controls="chatSearch">검색</button>
-          <button hidden class="room-history-btn" id="roomHistoryBtn" type="button" aria-haspopup="dialog">대화 관리</button>
+          <button class="room-history-btn" id="roomHistoryBtn" type="button" aria-haspopup="dialog">대화 삭제</button>
         </div>
         <div class="chat-search" id="chatSearch" role="search" aria-label="회의실 대화 검색" hidden>
           <div class="chat-search-row">
@@ -74,6 +74,12 @@
           <div class="chat-search-status" id="chatSearchStatus" role="status">불러온 대화에서 검색</div>
         </div>
         <div class="thread-bar" id="threadBar" hidden><span>선택한 지시와 답변</span><button type="button" id="threadClose">전체 대화</button></div>
+        <div class="chat-selection" id="chatSelection" hidden aria-label="대화 선택 삭제">
+          <span id="chatSelectionCount" role="status">0개 선택</span>
+          <button type="button" id="chatSelectAll">전체 선택</button>
+          <button type="button" id="chatDeleteSelected" disabled>선택 삭제</button>
+          <button type="button" id="chatSelectionCancel">취소</button>
+        </div>
         <div class="call-waits" id="callWaits" aria-label="AI 호출 대기" hidden></div>
         <div class="chat-scroll" id="chatScroll">
           <div class="chat-list" id="chatList"></div>
@@ -171,10 +177,11 @@
   <div class="sheet-grip"></div>
   <div class="sheet-head"><h3 id="roomHistoryTitle">대화 관리</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
   <div class="sheet-body">
-    <p class="empty-hint">이 기기에서만 기존 대화를 숨겨요. 공유 기록은 다른 기기에서 계속 볼 수 있어요.</p>
+    <p class="empty-hint" id="roomHistoryHint"></p>
     <div class="cfg-actions">
-      <button class="btn btn-primary" id="roomHistoryClear" type="button">대화창 초기화</button>
-      <button class="btn btn-ghost" id="roomHistoryRestore" type="button" hidden>이전 대화 다시 보기</button>
+      <button class="btn btn-primary" id="roomHistoryClear" type="button">전체 삭제</button>
+      <button class="btn btn-ghost" id="roomHistorySelect" type="button">선택 삭제</button>
+      <button class="btn btn-ghost" id="roomHistoryRestore" type="button" hidden>삭제한 대화 복원</button>
     </div>
   </div>
 </div>
@@ -205,8 +212,8 @@
 
 <input type="file" id="fileInput" accept="image/*,.pdf,.txt,.md,.xlsx,.csv" hidden />
 
-<script src="./data.js?v=1.6.14"></script>
-<script src="./firebase-config.js?v=1.6.14"></script>
-<script type="module" src="./app.js?v=1.6.14"></script>
+<script src="./data.js?v=1.6.15"></script>
+<script src="./firebase-config.js?v=1.6.15"></script>
+<script type="module" src="./app.js?v=1.6.15"></script>
 </body>
 </html>
