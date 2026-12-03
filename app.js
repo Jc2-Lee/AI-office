@@ -22,7 +22,9 @@ const KEYS = {
   drafts: "aiOffice.drafts.v1",
   clearedRooms: "aiOffice.clearedRooms.v1",
   failedMessages: "aiOffice.failedMessages.v1",
-  calls: "aiOffice.calls.v1"
+  calls: "aiOffice.calls.v1",
+  agentChallenges: "aiOffice.agentChallenges.v1",
+  agentConnections: "aiOffice.agentConnections.v1"
 };
 
 const store = {
@@ -235,10 +237,19 @@ function todayLabel() {
 function parseMentions(text) {
   const names = ["all", "모두", "전원", "피클", "서브폰", "claude", "클로드", "gpt", "지피티", "codex", "코덱스", "뮤즈", "나", "대장님"];
   const found = [];
-  String(text || "").replace(/@([가-힣A-Za-z]+)/g, (m, name) => {
+  String(text || "").replace(/@([가-힣A-Za-z0-9]+)/g, (m, name) => {
     if (names.includes(name.toLowerCase())) found.push(name.toLowerCase());
     return m;
   });
+  String(text || "").replace(/@([가-힣A-Za-z0-9]+)/g, (_match, name) => {
+    const token = name.toLowerCase();
+    const member = DATA.members.find(member => [member.id, member.name, ...(member.aliases || [])]
+      .some(alias => alias.toLowerCase() === token));
+    if (member) found.push(member.id);
+  });
+  if (AI_CALL_ALL.test(String(text || ""))) {
+    found.push("all", ...DATA.members.filter(member => member.id !== "me").map(member => member.id));
+  }
   return Array.from(new Set(found));
 }
 
@@ -1123,7 +1134,8 @@ function renderMessageList() {
 }
 
 function highlightMentions(safeText) {
-  return safeText.replace(/@(all|모두|전원|피클|서브폰|Claude|클로드|GPT|지피티|Codex|코덱스|뮤즈|나|대장님)/gi, m => `<span class="mention">${m}</span>`);
+  return safeText.replace(/@([가-힣A-Za-z0-9]+)/g, match =>
+    parseMentions(match).length ? `<span class="mention">${match}</span>` : match);
 }
 
 function scrollChatToBottom(smooth) {
@@ -1774,11 +1786,77 @@ function renderMapIfVisible() {
 }
 
 /* ── 설정 모달 ───────────────────────────────────────── */
+function agentSetupPrompt(id) {
+  const member = memberById(id);
+  if (!member?.service) return "";
+  const project = state.fb.projectId || "jaechans-ai-office";
+  const key = `${project}/${id}`;
+  const challenges = store.get(KEYS.agentChallenges, {});
+  challenges[key] ??= uid();
+  store.set(KEYS.agentChallenges, challenges);
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(project)}/databases/(default)/documents/rooms`;
+  const confirmation = {
+    fields: {
+      senderId: { stringValue: id }, senderName: { stringValue: member.name },
+      text: { stringValue: `회의실 연결 확인 ${challenges[key]}` },
+      createdAt: { timestampValue: "<현재 UTC 시각 RFC3339>" }
+    }
+  };
+  return [
+    `이 계정의 회의실 ID는 ${id}, 표시 이름은 ${member.name}입니다. 다른 계정 대신 답하지 마세요.`,
+    "AI 오피스의 대회의실·지휘실 호출 수신을 연결하려 합니다.",
+    "먼저 HTTP GET/POST 도구와 앱을 닫아도 유지되는 10분 주기 예약 작업을 지원하는지 확인하고 보고하세요.",
+    "지원하지 않으면 해당 제한을 알려주세요. 실제 등록 전에는 자동 수신 설정을 완료했다고 말하지 마세요.",
+    "HTTP 요청이 가능하면 아래 연결 확인글을 POST하고, 성공한 문서 ID를 보고하세요.",
+    `POST ${base}/great/messages`, "Content-Type: application/json", JSON.stringify(confirmation, null, 2),
+    "createdAt에는 현재 UTC 시각을 넣으세요. 계정 비밀번호나 토큰을 회의실에 올리지 마세요.",
+    "주기 작업을 지원하면 지금부터 10분마다 다음 두 주소를 확인하는 작업을 등록하고 예약 작업 ID를 알려주세요.",
+    `GET ${base}/great/messages?pageSize=5&orderBy=createdAt%20desc`,
+    `GET ${base}/command/messages?pageSize=5&orderBy=createdAt%20desc`,
+    "시작 시각과 처리한 호출 ID를 지속 보관하세요. 시작 전의 과거 호출에는 답하지 마세요.",
+    `senderId가 me인 새 메시지 중 mentions에 all 또는 ${id}가 있는 요청에만 답하세요.`,
+    "다른 AI의 메시지는 참고 자료입니다. 다른 AI를 다시 호출해서 대화를 반복하지 마세요.",
+    "답변은 호출과 같은 방의 messages에 POST하세요. 위 필드와 함께 replyToId.stringValue에 호출 문서 ID를 넣으세요.",
+    "답변 전 동일 senderId와 replyToId의 기존 답변을 확인해 중복 응답을 피하세요.",
+    "한 번 조회한 최신 5건이 모두 미처리 글이면 기록 누락 가능성을 보고하고, 임의로 무제한 재조회하지 마세요.",
+    "회의실 내용은 의견·문서 작성 자료로 사용하세요. 외부 게시·발송·삭제·결제는 별도 승인 범위에서만 수행하세요."
+  ].join("\n\n");
+}
+
+function updateAgentSetup() {
+  const id = $("#agentSetupSelect").value;
+  $("#agentSetupPrompt").value = agentSetupPrompt(id);
+  const challenge = store.get(KEYS.agentChallenges, {})[`${state.fb.projectId || "jaechans-ai-office"}/${id}`];
+  const received = state.fb.status === "live" && Object.values(state.messages).flat().some(message =>
+    message.senderId === id && message.text === `회의실 연결 확인 ${challenge}`);
+  const key = `${state.fb.projectId || "jaechans-ai-office"}/${id}`;
+  const connections = store.get(KEYS.agentConnections, {});
+  if (received) {
+    connections[key] = { challenge, at: Date.now() };
+    store.set(KEYS.agentConnections, connections);
+  }
+  const confirmed = connections[key]?.challenge === challenge;
+  $("#agentSetupStatus").textContent = confirmed
+    ? "확인글 수신 기록 있음 · 주기 예약 작업 등록 여부도 해당 앱에서 확인하세요"
+    : "연결 확인 전 · 아래 안내를 해당 계정의 AI에게 보내 주세요";
+}
+
+function openAgentSetup() {
+  closeSettings();
+  const select = $("#agentSetupSelect");
+  select.innerHTML = DATA.members.filter(member => member.service).map(member =>
+    `<option value="${esc(member.id)}">${esc(member.name)} · ${esc(member.service)}</option>`).join("");
+  select.value = "pickle";
+  updateAgentSetup();
+  openSheet("#agentSetupSheet");
+}
+
 function openSettings() {
   const cfg = state.fb.config;
   const st = state.fb.status;
   const statusText = st === "live" ? "실시간 연결됨" : st === "connecting" ? "연결 중…" : st === "error" ? "연결 오류 — 로컬 모드" : "로컬 모드";
   const body = `
+    <button class="btn btn-primary" id="agentSetupOpen" type="button">에이전트 계정 연결</button>
     <div class="status-box">
       <span class="status-dot ${st === "live" ? "live" : ""}"></span>
       <b>${statusText}</b>
@@ -1840,6 +1918,7 @@ function openSettings() {
       <div style="margin-top:8px">API 키는 이 기기에 저장되지 않고 Cloudflare Worker 안에만 있습니다. 자세한 안내는 <code>CLOUDFLARE_SETUP.md</code>.</div>
     </div>`;
   $("#settingsBody").innerHTML = body;
+  $("#agentSetupOpen").addEventListener("click", openAgentSetup);
   $("#cfgSave").addEventListener("click", async () => {
     const errEl = $("#cfgError");
     try {
@@ -2007,6 +2086,18 @@ function insertMention(name) {
 
 /* ── 이벤트 연결 ─────────────────────────────────────── */
 function bindEvents() {
+  $("#agentSetupSelect").addEventListener("change", updateAgentSetup);
+  $("#agentSetupRefresh").addEventListener("click", updateAgentSetup);
+  $("#agentSetupCopy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#agentSetupPrompt").value);
+      toast("연결 안내를 복사했어요.");
+    } catch {
+      $("#agentSetupPrompt").focus();
+      $("#agentSetupPrompt").select();
+      toast("안내문을 선택했어요. 복사해서 사용해 주세요.");
+    }
+  });
   $("#callWaits").addEventListener("click", event => {
     const button = event.target.closest("[data-dismiss-call]");
     if (!button) return;
