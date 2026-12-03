@@ -247,6 +247,24 @@ test("300개 제한은 최신 메시지를 조회하고 화면은 시간순으�
   assert.deepEqual(Array.from(h.api.state.messages.great, m => m.id), ["old", "new"]);
 });
 
+test("피클의 숫자 작성 시간은 현재 시각으로 바뀌지 않고 원래 시간순을 유지한다", () => {
+  const h = app();
+  const { listeners } = firestore(h);
+  h.api.subscribeRoom();
+  const old = 1796014916477;
+  const docs = [
+    { id: "pickle-old", data: () => ({ senderId: "pickle", createdAt: old, text: "예전 안건" }) },
+    { id: "iso", data: () => ({ senderId: "muse1", createdAt: "2026-12-01T00:00:00Z", text: "문자열 날짜" }) },
+    { id: "numeric-string", data: () => ({ senderId: "pickle", createdAt: String(old + 1), text: "숫자 문자열" }) },
+    ...snapshot("latest", Date.parse("2026-12-03T06:21:24Z")).docs
+  ];
+  listeners[0].next({ docs });
+  assert.deepEqual(Array.from(h.api.state.messages.great, m => m.id), ["pickle-old", "numeric-string", "iso", "latest"]);
+  assert.equal(h.api.state.messages.great[0].createdAt, old);
+  listeners[0].next({ docs });
+  assert.equal(h.api.state.messages.great[0].createdAt, old);
+});
+
 test("이전 방에서 늦게 도착한 스냅샷은 현재 방을 덮어쓰지 않는다", () => {
   const h = app();
   const { listeners } = firestore(h);
@@ -464,7 +482,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.13"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.14"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);

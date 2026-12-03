@@ -362,6 +362,16 @@ function teardownFirebase() {
   renderModeBadge();
 }
 
+function messageTimestamp(value) {
+  let at = NaN;
+  if (value && typeof value.toMillis === "function") at = value.toMillis();
+  else if (typeof value === "number") at = value;
+  else if (typeof value === "string" && value.trim()) {
+    at = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+  }
+  return Number.isFinite(at) && at > 0 ? at : 0;
+}
+
 function subscribeRoom() {
   const db = state.fb.db;
   if (!db) return;
@@ -380,9 +390,8 @@ function subscribeRoom() {
     if (state.fb.db !== db || state.fb.roomSubscription !== subscription) return;
     const list = snap.docs.map(doc => {
       const d = doc.data({ serverTimestamps: "estimate" }) || {};
-      const clientTime = typeof d.clientCreatedAt === "number" ? d.clientCreatedAt : Date.parse(d.clientCreatedAt);
-      const ts = d.createdAt && typeof d.createdAt.toMillis === "function"
-        ? d.createdAt.toMillis() : (Number.isFinite(clientTime) ? clientTime : Date.now());
+      const clientTime = messageTimestamp(d.clientCreatedAt);
+      const ts = messageTimestamp(d.createdAt) || clientTime;
       return {
         id: doc.id,
         senderId: d.senderId || "unknown",
@@ -824,7 +833,7 @@ function subscribePresence() {
       if (state.fb.db !== db) return;
       state.presenceRooms[r.id] = snap.docs.map(d => {
         const x = d.data() || {};
-        const at = x.createdAt && typeof x.createdAt.toMillis === "function" ? x.createdAt.toMillis() : (x.clientCreatedAt || 0);
+        const at = messageTimestamp(x.createdAt) || messageTimestamp(x.clientCreatedAt);
         return { senderId: x.senderId || "", at };
       }).filter(m => m.senderId && m.at);
       rebuildPresence();
