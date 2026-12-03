@@ -447,19 +447,28 @@ function todayLabel() {
 function parseMentions(text) {
   const found = [];
   const body = String(text || "");
-  const explicit = Array.from(body.matchAll(/@([가-힣A-Za-z0-9_]+)/g), match => match[1]);
+  const explicit = Array.from(body.matchAll(/@(?:\[([^\]\s]+)\]|([가-힣A-Za-z0-9_]+))/g), match => match[1] ? "[" + match[1] + "]" : match[2]);
   const leading = body.match(/^\s*(?:\/(?:작업|실행)\s+)?([가-힣A-Za-z0-9_]+?)(?:야|아)?(?=[\s,，.!?:~…]|$)/);
   const names = explicit.length ? explicit : leading ? [leading[1]] : [];
   for (const name of names) {
+    if (name.startsWith("[")) {
+      const exact = memberById(name.slice(1, -1));
+      if (exact?.discovered) found.push(exact.id);
+      continue;
+    }
     const token = name.toLowerCase();
     const numberedMuse = token.match(/^(?:뮤즈|muse)([1-9]\d*)$/);
     const member = numberedMuse
       ? DATA.members.find(m => m.service === "Meta Muse" && m.accountNumber === Number(numberedMuse[1]))
-      : DATA.members.find(member => [member.id, member.name, ...(member.aliases || [])]
+      : DATA.members.find(member => !member.discovered && [member.id, member.name, ...(member.aliases || [])]
       .some(alias => alias.toLowerCase() === token));
     if (member && (explicit.length || member.id !== "me")) found.push(member.id);
     else if (token === "클로드") found.push("claude");
     else if (["chatgpt", "codex", "지피티", "쥐피티", "챗지피티", "코덱스"].includes(token)) found.push("gpt");
+    else {
+      const custom = DATA.members.filter(m => m.discovered && [m.name.toLowerCase(), m.id.toLowerCase()].includes(token));
+      if (custom.length === 1) found.push(custom[0].id);
+    }
   }
   if (AI_CALL_ALL.test(String(text || "")) && (!/@[가-힣A-Za-z0-9_]/.test(text) || /@(?:all|모두|전원)(?![가-힣A-Za-z0-9_])/i.test(text))) {
     found.push("all", ...DATA.members.filter(member => member.id !== "me").map(member => member.id));
@@ -537,6 +546,7 @@ async function initFirebase(config) {
     renderMessages();
     subscribeSharedHistory();
     subscribeRoom();
+    subscribePresence();
     renderModeBadge();
     return true;
   } catch (e) {
@@ -559,6 +569,8 @@ function teardownFirebase() {
   updateInviteRegistry(null, {});
   openedInvite = "";
   state.pollChecks = {};
+  DATA.members = DATA.members.filter(member => !member.discovered);
+  registeringAgents.clear();
   syncPickles([]);
   state.sharedHistory = {};
   state.historyReady = true;
@@ -664,6 +676,7 @@ function subscribeRoom() {
     const pending = state.pendingMessages[roomId];
     if (pending) list.forEach(message => pending.delete(message.id));
     state.messages[roomId] = list;
+    discoverAgents(list);
     if (state.view === "meeting" && state.tab === "chat") {
       renderMessages();
       if (!$("#chatSearchInput").value.trim() && (first || nearBottom)) {
@@ -1058,7 +1071,7 @@ function subscribeOffice() {
 state.presence = null;
 state.presenceRooms = {};
 function rebuildPresence() {
-  const pres = {};
+  const pres = Object.create(null);
   Object.entries(state.presenceRooms).forEach(([room, list]) => {
     list.forEach(m => {
       if (!pres[m.senderId] || pres[m.senderId].at < m.at) pres[m.senderId] = { at: m.at, room };
@@ -1084,8 +1097,9 @@ function subscribePresence() {
       state.presenceRooms[r.id] = snap.docs.map(d => {
         const x = d.data() || {};
         const at = messageTimestamp(x.createdAt) || messageTimestamp(x.clientCreatedAt);
-        return { senderId: x.senderId || "", at };
-      }).filter(m => m.senderId && m.at);
+        return { senderId: x.senderId || "", senderName: x.senderName, at };
+      }).filter(m => validAgentId(m.senderId) && m.at);
+      discoverAgents(state.presenceRooms[r.id]);
       rebuildPresence();
     }, err => console.warn("[AI Office] 현황 구독 실패:", err));
   });
@@ -1289,9 +1303,11 @@ function subscribeSharedHistory() {
     state.pollChecks = Object.fromEntries(Object.entries(data).filter(([key]) => key.startsWith("_check_")).map(([key, value]) => [key, parseJsonField(value)]));
     updateInviteRegistry(db, data._museInvites);
     syncPickles(data._pickleAccounts);
+    applyAgentDirectory(data._agentDirectory);
     state.sharedHistory = Object.fromEntries(DATA.rooms.map(room => [room.id,
       normalizeChatHistory(data[`_chatHistory_${room.id}`])]));
     state.historyReady = true;
+    if (first) discoverAgents([...Object.values(state.messages).flat(), ...Object.values(state.presenceRooms).flat()]);
     renderMessages();
     if (first) revealNewMessages(new Set(visibleRoomMessages(state.room).slice(0, -1).map(message => message.id)));
     updateChatFade();
@@ -1580,7 +1596,7 @@ function updateFoldButtons() {
 }
 
 function highlightMentions(safeText) {
-  return safeText.replace(/@([가-힣A-Za-z0-9_]+)/g, match =>
+  return safeText.replace(/@(?:\[[\p{L}\p{N}_.-]+\]|[가-힣A-Za-z0-9_]+)/gu, match =>
     parseMentions(match).length ? `<span class="mention">${match}</span>` : match);
 }
 
@@ -1997,7 +2013,7 @@ function renderBots() {
       const room = roomById(p.room);
       setTab("chat");
       switchRoom(room.id);
-      addComposerText(`@${p.name} `, true);
+      addComposerText(`@${mentionName(p)} `, true);
     });
   });
   $$("[data-profile]", $("#botsBody")).forEach(btn => {
@@ -2247,6 +2263,7 @@ function agentStatus(member) {
     !last || message.createdAt > last.createdAt ? message : last, null);
   if (inviteReceipts.get(member.id)?.confirmed) return { label: "확인글 수신", detail: "이 계정의 초대 확인글을 받았습니다" };
   if (!latest && museInvites[member.id]) return { label: "초대 발급", detail: "계정의 연결 확인글을 기다리는 중" };
+  if (!latest && member.discovered && state.presence?.[member.id]) return { label: "응답 기록 있음", detail: "최근 수신 " + fmtTime(state.presence[member.id].at) };
   if (!latest) return { label: "확인 전", detail: "불러온 대화에 수신 기록 없음" };
   const confirmation = messages.some(message => message.text.startsWith("회의실 연결 확인 "));
   return {
@@ -2267,6 +2284,8 @@ function renderAgentStatus() {
     { title: "키링", members: DATA.members.filter(member => member.id === "keyring") },
     { title: "부이", members: DATA.members.filter(member => member.id === "vooy") }
   ];
+  const discovered = DATA.members.filter(member => member.discovered);
+  if (discovered.length) groups.push({ title: "기타 AI", members: discovered });
   $("#agentStatusSummary").textContent = state.fb.status === "live"
     ? "불러온 대화의 수신 기록 기준입니다. 예약 작업과 현재 실행 여부는 각 서비스에서 확인하세요."
     : "로컬 모드입니다. 연결 설정에서 실시간 회의실에 연결해 주세요.";
@@ -2351,6 +2370,70 @@ function updateAgentSetup() {
     : "연결 확인 전 · 아래 안내를 해당 계정의 AI에게 보내 주세요";
 }
 
+const registeringAgents = new Set();
+
+function validAgentId(id) {
+  return typeof id === "string" && /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,39}$/u.test(id) &&
+    !(id in Object.prototype) && !["system", "unknown", "all", "전원", "모두", "내ID"].includes(id);
+}
+
+function applyAgentDirectory(entries) {
+  if (!Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (!validAgentId(entry?.id) || memberById(entry.id)) continue;
+    const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim().slice(0, 60) : entry.id;
+    DATA.members.push({ id: entry.id, name, fullName: name, service: "기타 AI", discovered: true,
+      badge: "AI", avatarText: "AI", color: "muse", role: "회의실 참여 AI", detail: "",
+      channels: [], status: "away", room: "great", lastSeen: "" });
+    for (const room of DATA.rooms) room.members.push(entry.id);
+  }
+  if ($("#agentSetupSheet").hidden === false) fillAgentSelect($("#agentSetupSelect").value);
+  if ($("#mentionPop").hidden === false) {
+    const input = $("#composerInput");
+    const match = input.value.slice(0, input.selectionStart).match(/(?:^|\s)@([^\s@]*)$/);
+    if (match) showMentionPop(match[1]);
+  }
+}
+
+async function registerAgents(entries) {
+  const db = state.fb.db, fs = window.__aiOfficeFs;
+  const ref = fs.doc(db, "office", "dashboard");
+  await fs.runTransaction(db, async tx => {
+    const existing = (await tx.get(ref)).data()?._agentDirectory || [];
+    const added = entries.filter(entry => !existing.some(item => item.id === entry.id));
+    if (added.length) tx.set(ref, { _agentDirectory: [...existing, ...added] }, { merge: true });
+  });
+}
+
+function discoverAgents(messages) {
+  if (!state.fb.db || !state.historyReady) return;
+  const db = state.fb.db;
+  const entries = [];
+  for (const row of messages) {
+    const id = row.senderId;
+    if (!validAgentId(id) || memberById(id) || registeringAgents.has(id) || row.failed || row.seed) continue;
+    registeringAgents.add(id);
+    entries.push({ id, name: String(row.senderName || id).trim().slice(0, 60) || id });
+  }
+  if (!entries.length) return;
+  registerAgents(entries).catch(err => console.warn("새 AI 등록 실패", err)).finally(() => {
+    if (state.fb.db === db) entries.forEach(entry => registeringAgents.delete(entry.id));
+  });
+}
+
+async function addDirectoryAgent() {
+  const id = $("#directoryAgentId").value.trim();
+  const name = $("#directoryAgentName").value.trim() || id;
+  if (!validAgentId(id)) return toast("회의실 ID는 문자·숫자·밑줄·점·하이픈 1~40자로 입력해 주세요.");
+  if (memberById(id)) return toast("이미 목록에 있는 계정이에요.");
+  if (!state.fb.db || !state.historyReady) return toast("실시간 회의실 연결 후 등록해 주세요.");
+  try {
+    await registerAgents([{ id, name }]);
+    $("#directoryAgentId").value = $("#directoryAgentName").value = "";
+    toast("AI 목록에 등록했어요.");
+  } catch (err) { toast("AI 등록 실패 · " + err.message); }
+}
+
 function syncPickles(accounts) {
   const ids = Array.isArray(accounts) ? accounts : [];
   DATA.members = DATA.members.filter(member => !member.addedPickle);
@@ -2359,6 +2442,7 @@ function syncPickles(accounts) {
         DATA.members.some(member => member.pickleId === pickleId)) continue;
     const number = DATA.members.filter(member => member.pickleId).length;
     const name = `피클${number}`;
+    DATA.members = DATA.members.filter(member => !(member.discovered && member.id === `pickle${number}`));
     DATA.members.push({
       id: `pickle${number}`, name, fullName: `${name} (${pickleId})`, pickleId, addedPickle: true,
       service: "피클", aliases: [pickleId], avatarText: "📱", avatarKind: "emoji", color: "subphone",
@@ -2598,6 +2682,13 @@ function autoGrow() {
   el.style.height = Math.min(el.scrollHeight, 92) + "px";
 }
 function hideMentionPop() { $("#mentionPop").hidden = true; }
+function mentionName(member) {
+  if (!member.discovered) return member.name;
+  const ids = parseMentions("@" + member.name);
+  if (/^[가-힣A-Za-z0-9_]+$/.test(member.name) && ids.length === 1 && ids[0] === member.id) return member.name;
+  return "[" + member.id + "]";
+}
+
 function showMentionPop(query) {
   const pop = $("#mentionPop");
   const q = (query || "").toLowerCase();
@@ -2608,7 +2699,7 @@ function showMentionPop(query) {
     })
   ).filter(x => !q || x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q));
   if (!list.length) { hideMentionPop(); return; }
-  pop.innerHTML = list.map(x => `<button class="mention-chip ${x.id === "all" ? "all" : ""}" data-mention="${esc(x.name)}" type="button">${esc(x.emoji)} ${esc(x.name)}</button>`).join("");
+  pop.innerHTML = list.map(x => `<button class="mention-chip ${x.id === "all" ? "all" : ""}" data-mention="${esc(x.id === "all" ? x.name : mentionName(memberById(x.id)))}" type="button">${esc(x.emoji)} ${esc(x.name)}</button>`).join("");
   $$("[data-mention]", pop).forEach(btn => {
     btn.addEventListener("click", () => insertMention(btn.dataset.mention));
   });
@@ -2638,6 +2729,7 @@ function bindEvents() {
     openSettings();
   });
   $("#addPickle").addEventListener("click", addPickle);
+  $("#addDirectoryAgent").addEventListener("click", addDirectoryAgent);
   $("#agentSetupSelect").addEventListener("change", updateAgentSetup);
   $("#agentSetupRefresh").addEventListener("click", updateAgentSetup);
   $("#agentSetupCopy").addEventListener("click", async () => {
