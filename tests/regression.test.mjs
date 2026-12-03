@@ -33,7 +33,8 @@ function app() {
       maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
       saveDraft, addComposerText, messagesForRoom, recoverFailedMessage,
       renderMessages, changeRoomHistory, trackCall, renderCallWaits, retryFailedMessage, parseMentions,
-      agentSetupPrompt, updateAgentSetup, agentStatus };
+      agentSetupPrompt, updateAgentSetup, agentStatus, visibleRoomMessages,
+      subscribeSharedHistory, updateSharedHistory };
     renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
       renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
       showView = toast = setAiTyping = () => {};
@@ -192,6 +193,60 @@ test("대화 검색과 답변 원문은 현재 방에 표시할 수 있는 기�
   h.api.renderMessages();
   assert.match(html(), /현재 대화에서 원문을 볼 수 없어요/);
   assert.doesNotMatch(html(), /비공개가 될|data-reply-source/);
+});
+
+test("선택·전체 삭제와 복원은 두 기기에 반영되고 새 글과 다른 방은 유지한다", async () => {
+  const clients = [app(), app()];
+  let data = { existingDashboardField: "보존" };
+  const observers = [];
+  const snap = () => ({ exists: () => true, data: () => data });
+  for (const h of clients) {
+    const { fs } = firestore(h);
+    fs.onSnapshot = (_ref, next) => { observers.push(next); next(snap()); return () => {}; };
+    fs.arrayUnion = (...ids) => ({ union: ids });
+    fs.serverTimestamp = () => Date.now();
+    fs.setDoc = async (_ref, patch, options) => {
+      for (const [field, value] of Object.entries(patch)) {
+        if (options.mergeFields) data[field] = value;
+        else {
+          assert.equal(options.merge, true);
+          data[field] = { ...data[field], ...value, ids: [...new Set([...(data[field]?.ids || []), ...value.ids.union])] };
+        }
+      }
+      observers.forEach(next => next(snap()));
+    };
+    h.api.state.messages = {
+      great: [{ id: "one", text: "지울 글", createdAt: 1000 }, { id: "two", text: "남길 글", createdAt: 2000 }],
+      command: [{ id: "one", text: "다른 방", createdAt: 1000 }]
+    };
+    h.api.subscribeSharedHistory();
+  }
+  await clients[0].api.updateSharedHistory("great", "selected", ["one"]);
+  for (const h of clients) {
+    assert.deepEqual(Array.from(h.api.visibleRoomMessages("great"), m => m.id), ["two"]);
+    assert.equal(h.api.visibleRoomMessages("command").length, 1);
+  }
+  // 다른 기기에서 추가 선택 삭제해도 앞의 삭제 기록을 유지한다.
+  await clients[1].api.updateSharedHistory("great", "selected", ["two"]);
+  assert.deepEqual(data._chatHistory_great.ids, ["one", "two"]);
+  await clients[0].api.updateSharedHistory("great", "all", ["one", "two"]);
+  for (const h of clients) {
+    h.api.state.messages.great.push({ id: "new", text: "삭제 후 새 글", createdAt: Date.now() + 5000 });
+    assert.deepEqual(Array.from(h.api.visibleRoomMessages("great"), m => m.id), ["new"]);
+  }
+  await clients[1].api.updateSharedHistory("great", "restore");
+  for (const h of clients) assert.equal(h.api.visibleRoomMessages("great").length, 3);
+  assert.equal(data.existingDashboardField, "보존");
+});
+
+test("공통 삭제 실패는 화면 기록을 지우지 않는다", async () => {
+  const h = app();
+  const { fs } = firestore(h);
+  h.api.state.messages.great = [{ id: "keep", createdAt: 1000 }];
+  fs.arrayUnion = (...ids) => ids;
+  fs.setDoc = async () => { throw new Error("권한 거부"); };
+  await assert.rejects(h.api.updateSharedHistory("great", "selected", ["keep"]));
+  assert.equal(h.api.visibleRoomMessages("great").length, 1);
 });
 
 test("PC 감시기는 전원 호출을 병렬 처리하고 다른 호출의 답변과 구분한다", async () => {
@@ -482,7 +537,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.14"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.15"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
