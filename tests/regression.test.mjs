@@ -33,7 +33,7 @@ function app() {
       maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
       saveDraft, addComposerText, messagesForRoom, recoverFailedMessage,
       renderMessages, changeRoomHistory, waitLabel, callMarkup, renderCallWaits, retryFailedMessage, parseMentions,
-      agentSetupPrompt, updateAgentSetup, agentStatus, visibleRoomMessages,
+      nextMuseSlot, showInvitation, agentSetupPrompt, updateAgentSetup, agentStatus, visibleRoomMessages,
       subscribeSharedHistory, updateSharedHistory };
     renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
       renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
@@ -592,7 +592,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.7.0"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.7.1"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
@@ -694,4 +694,17 @@ test("AI 기기 시계가 앞서도 나중에 서버에 도착한 내 글이 아
     ...snapshot("me-last", 2000).docs
   ] });
   assert.deepEqual(Array.from(h.api.state.messages.great, m => m.id), ["ai", "me-last"]);
+});
+
+test("수동 뮤즈 계정을 보존하고 다음 초대에 고정 ID를 넣는다", () => {
+  const h = app();
+  assert.equal(h.api.nextMuseSlot({}), "muse3");
+  assert.equal(h.api.nextMuseSlot({muse3:{code:"first"}}), "muse4");
+  assert.equal(h.api.nextMuseSlot({}, ["muse3"]), "muse4");
+  vm.runInContext("openSheet = () => {}", h.c);
+  h.api.showInvitation("muse4", {room:"great",code:"second"});
+  const text = h.element("#invitePromptText").value;
+  assert.match(text, /agent-check-muse4-second/);
+  assert.match(text, /invite=second/);
+  assert.doesNotMatch(text, /<내ID>|<임의값>/);
 });
