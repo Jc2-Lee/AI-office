@@ -32,6 +32,11 @@ Write-Host ("✔ Node {0} · Claude {1} · Codex {2}" -f (node -v), ($(if ($hasC
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 Invoke-WebRequest -UseBasicParsing -Uri $Raw -OutFile (Join-Path $Dir "watch.mjs")
 Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/Jc2-Lee/AI-office/$Branch/pc-watcher/task-console.mjs" -OutFile (Join-Path $Dir "task-console.mjs")
+foreach ($file in @("package.json", "package-lock.json")) {
+  Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/Jc2-Lee/AI-office/$Branch/pc-watcher/$file" -OutFile (Join-Path $Dir $file)
+}
+npm.cmd ci --prefix $Dir --omit=dev --ignore-scripts --no-audit --no-fund
+if ($LASTEXITCODE -ne 0) { throw "실시간 수신 모듈 설치 실패" }
 Write-Host "✔ 감시기 받음 → $Dir"
 
 # 3) PC 켤 때 자동 실행 (창 없이 백그라운드, 기록은 watch.log)
@@ -53,6 +58,6 @@ if (Test-Path $log) {
   Get-Content $log -Encoding UTF8 -Tail 6
 }
 Write-Host ""
-Write-Host "완료! 이제 앱에서 '클로드' 또는 '@GPT' 로 불러 보세요. 1분 안에 답합니다." -ForegroundColor Green
+Write-Host "완료! 이제 앱에서 '@전원' 또는 '@GPT'로 호출하면 새 글을 수신합니다." -ForegroundColor Green
 Write-Host "기록 보기:  notepad $log"
 Write-Host "PC 절전이 켜져 있으면 멈춥니다 → 설정 > 시스템 > 전원 > 절전 '안 함'"

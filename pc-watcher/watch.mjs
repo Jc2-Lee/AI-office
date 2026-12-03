@@ -12,7 +12,6 @@
  *
  *  옵션(환경변수, 안 넣으면 기본값)
  *    ROOMS=great,command        감시할 방 (기본 great)
- *    INTERVAL=60                확인 주기(초) (기본 60)
  *    SINCE_MIN=10               처음 켤 때 몇 분 전 메시지까지 답할지 (기본 10)
  *    HISTORY=20                 답할 때 읽는 최근 글 수 (기본 20)
  *    MSG_CHARS=4000             글 하나당 읽는 글자 수 (기본 4000 = 전문)
@@ -34,7 +33,7 @@ const PROJECT = "jaechans-ai-office";
 const BASE = process.env.FIRESTORE_BASE ||
   `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
 const ROOMS = (process.env.ROOMS || "great,command").split(",").map(s => s.trim()).filter(Boolean);
-const INTERVAL = Math.max(15, Number(process.env.INTERVAL || 60)) * 1000;
+
 const SINCE_MIN = Number(process.env.SINCE_MIN || 10);
 const HISTORY = Math.max(4, Number(process.env.HISTORY || 20));       // 답할 때 읽는 최근 글 수
 const MSG_CHARS = Math.max(600, Number(process.env.MSG_CHARS || 4000)); // 글 하나당 읽는 글자 수(4000 = 사실상 전문)
@@ -63,7 +62,6 @@ const ALL = /(?:@\s*(?:all|모두|전원)(?![A-Za-z0-9가-힣])|^\s*(?:all|모�
 
 /* ── 유틸 ─────────────────────────────────────────────── */
 const log = (...a) => console.log(new Date().toLocaleTimeString("ko-KR", { hour12: false }), ...a);
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function loadState() {
   try { return JSON.parse(readFileSync(STATE_FILE, "utf8")); } catch (e) { return { answered: {} }; }
@@ -94,7 +92,7 @@ function detectTargets(text, strict = false) {
 const PICKLES = (process.env.PICKLE_IDS || "pickle,subphone,sub2,sub3").split(",").map(s => s.trim()).filter(Boolean);
 function callTargets(msg) {
   if (msg.senderId === "me" || msg.relay) return detectTargets(msg.text);
-  if (!msg.replyToId && PICKLES.includes(msg.senderId)) return detectTargets(msg.text, true);
+  if (!msg.replyToId && (PICKLES.includes(msg.senderId) || /^pickle[0-9]+$/.test(msg.senderId))) return detectTargets(msg.text, true);
   return [];
 }
 
@@ -112,7 +110,7 @@ function val(f) {
 
 // Firestore 무료 읽기 한도(하루 5만 건) 보호: 평소에는 최근 POLL_SIZE개만 보고,
 // 답할 호출이 있을 때만 대화 맥락용으로 FULL_SIZE개를 한 번 더 읽는다.
-const POLL_SIZE = Math.max(3, Number(process.env.POLL_SIZE || 5));
+
 const FULL_SIZE = 60;
 async function listMessages(room, size = FULL_SIZE) {
   const url = `${BASE}/rooms/${encodeURIComponent(room)}/messages?pageSize=${size}&orderBy=createdAt%20desc`;
@@ -285,7 +283,18 @@ const LOCK = join(HERE, "watch.lock");
 try {
   const pid = Number(readFileSync(LOCK, "utf8"));
   if (pid && pid !== process.pid) {
-    try { process.kill(pid, 0); console.log(`이미 감시기가 실행 중입니다 (PID ${pid}). 이 창은 닫아도 됩니다.`); process.exit(0); }
+    try {
+      process.kill(pid, 0);
+      // Windows can reuse a stale watcher PID for another app after a reboot.
+      const probe = IS_WIN && Number.isSafeInteger(pid) ? spawnSync("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-Command",
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; if ($p.Name -eq 'node.exe' -and $p.CommandLine -match 'watch\\.mjs') { exit 0 }; exit 3`
+      ], { windowsHide: true, timeout: 10000, stdio: "ignore" }) : null;
+      if (probe?.status !== 3) {
+        console.log(`이미 감시기가 실행 중입니다 (PID ${pid}). 이 창은 닫아도 됩니다.`);
+        process.exit(0);
+      }
+    }
     catch (e) { /* 죽은 프로세스의 잠금 파일 → 무시 */ }
   }
 } catch (e) { /* 잠금 파일 없음 */ }
@@ -308,7 +317,7 @@ if (!bots.length) {
   console.error("Claude Code(claude) 나 Codex CLI(codex) 중 하나는 설치·로그인돼 있어야 합니다.");
   process.exit(1);
 }
-log(`▶ 감시 시작 · 방 ${ROOMS.join(", ")} · ${INTERVAL / 1000}초마다 · 답하는 AI: ${bots.map(k => BOT[k].name).join(", ")}${DRY ? " · (DRY_RUN: 올리지 않음)" : ""}`);
+log(`▶ 감시 시작 · 방 ${ROOMS.join(", ")} · 실시간 수신 · 답하는 AI: ${bots.map(k => BOT[k].name).join(", ")}${DRY ? " · (DRY_RUN: 올리지 않음)" : ""}`);
 log(`  최근 ${SINCE_MIN}분 안의 호출부터 답합니다. 끄려면 Ctrl + C`);
 
 let pauseUntil = 0; // 한도 초과(429) 때 잠시 쉬기
@@ -352,35 +361,96 @@ async function answerMessage(room, msg, bot, list) {
   }
 }
 
+function pendingTargets(room, msg) {
+  if (msg.at < cutoff) return [];
+  return callTargets(msg).filter(bot => bots.includes(bot) && !state.answered[`${room}/${msg.id}/${bot}`]);
+}
+
+async function handleCall(room, msg, list) {
+  const targets = pendingTargets(room, msg);
+  if (!targets.length) return;
+  if (!DRY) {
+    const at = Date.now();
+    const checks = Object.fromEntries(targets.map(bot =>
+      [`_check_${room}_${bot}`, { at, mode: "event", callId: msg.id }]));
+    try { await patchOffice("dashboard", checks, false); }
+    catch (error) { log(`수신 표시 갱신 실패: ${error.message}`); }
+  }
+  await Promise.all(targets.map(bot => answerMessage(room, msg, bot, list)));
+}
+
 async function tick() {
-  if (Date.now() < pauseUntil) return;
+  // Explicit --once mode only.
   for (const room of ROOMS) {
-    let list;
-    try {
-      const recent = await listMessages(room, POLL_SIZE);
-      if (!DRY) {
-        const at = Date.now();
-        const checks = Object.fromEntries(bots.map(id => [`_check_${room}_${id}`, { at, seconds: INTERVAL / 1000 }]));
-        try { await patchOffice("dashboard", checks, false); } catch (err) { log(`확인 시각 공유 실패: ${err.message}`); }
-      }
-      const pending = recent.some(msg => msg.at >= cutoff &&
-        callTargets(msg).some(bot => bots.includes(bot) && !state.answered[`${room}/${msg.id}/${bot}`]));
-      if (!pending) continue;
-      list = await listMessages(room, FULL_SIZE);
-    } catch (e) {
-      if (/HTTP 429/.test(e.message)) {
-        pauseUntil = Date.now() + 10 * 60000;
-        log(`⏸ [${room}] Firestore 읽기 한도 초과 → 10분 쉼`);
-        return;
-      }
-      else log(`✖ [${room}] ${e.message}`);
-      continue;
-    }
+    const list = await listMessages(room, FULL_SIZE);
     for (const msg of [...list].sort((a, b) => Number(!!b.urgent) - Number(!!a.urgent))) {
-      if (msg.at < cutoff) continue;
-      await Promise.all(callTargets(msg).map(bot => answerMessage(room, msg, bot, list)));
-      if (Date.now() < pauseUntil) return;
+      await handleCall(room, msg, list);
     }
+  }
+}
+
+async function listenForCalls() {
+  const { initializeApp } = await import("firebase/app");
+  const { getFirestore, collection, query, orderBy, limit, onSnapshot, connectFirestoreEmulator } = await import("firebase/firestore");
+  const endpoint = new URL(BASE);
+  const projectId = endpoint.pathname.match(/\/projects\/([^/]+)/)?.[1] || PROJECT;
+  const db = getFirestore(initializeApp({ projectId }));
+  if (endpoint.hostname !== "firestore.googleapis.com") {
+    connectFirestoreEmulator(db, endpoint.hostname, Number(endpoint.port) || 8080);
+  }
+  for (const room of ROOMS) {
+    const feed = query(collection(db, "rooms", room, "messages"), orderBy("createdAt", "desc"), limit(FULL_SIZE));
+    const queue = new Map();
+    let history = [], busy = false, ready = false;
+    async function drain() {
+      if (busy) return;
+      busy = true;
+      try {
+        while (queue.size) {
+          const item = [...queue.values()].filter(item => item.after <= Date.now())
+            .sort((a, b) => Number(!!b.msg.urgent) - Number(!!a.msg.urgent))[0];
+          if (!item || Date.now() < pauseUntil) break;
+          await handleCall(room, item.msg, history);
+          if (pendingTargets(room, item.msg).length) {
+            item.after = Date.now() + 60000;
+          } else {
+            queue.delete(item.msg.id);
+          }
+          if (Date.now() - lastLimitsAt >= LIMITS_EVERY) {
+            lastLimitsAt = Date.now();
+            await reportLimits();
+          }
+        }
+      } finally {
+        busy = false;
+        if (queue.size) {
+          clearTimeout(retry);
+          const next = Math.max(pauseUntil, Math.min(...[...queue.values()].map(item => item.after)));
+          retry = setTimeout(drain, Math.max(0, next - Date.now()));
+        }
+      }
+    }
+    let retry;
+    function subscribe() {
+      onSnapshot(feed, { includeMetadataChanges: true }, snap => {
+        if (snap.metadata.fromCache) return;
+        if (!ready) { ready = true; log(`✔ [${room}] 서버 실시간 구독 연결`); }
+        history = snap.docs.map(doc => {
+          const data = doc.data();
+          const at = data.createdAt?.toMillis?.() || Number(data.createdAt) || Date.parse(data.createdAt) || Number(data.clientCreatedAt) || 0;
+          return { ...data, id: doc.id, at };
+        }).reverse();
+        for (const msg of history) {
+          if (pendingTargets(room, msg).length && !queue.has(msg.id)) queue.set(msg.id, { msg, after: 0 });
+        }
+        if (queue.size) void drain();
+      }, error => {
+        ready = false;
+        log(`✖ [${room}] 구독 오류: ${error.message} · 재연결 대기`);
+        setTimeout(subscribe, 60000);
+      });
+    }
+    subscribe();
   }
 }
 
@@ -496,17 +566,16 @@ async function reportLimits() {
   }
 }
 
-let stop = false;
-process.on("SIGINT", () => { stop = true; log("■ 감시 종료"); process.exit(0); });
+process.on("SIGINT", () => { log("■ 감시 종료"); process.exit(0); });
 const once = process.argv.includes("--once");
 if (!once && !DRY) {
   const taskServer = createTaskServer({ root: join(HERE, "work"), base: BASE });
   taskServer.on("error", error => log(`PC 작업함 시작 실패: ${error.message}`));
   taskServer.listen(8844, "127.0.0.1", () => log("PC 작업함 http://127.0.0.1:8844"));
 }
-do {
+if (once) {
   await tick();
-  if (Date.now() - lastLimitsAt >= LIMITS_EVERY) { lastLimitsAt = Date.now(); await reportLimits(); }
-  if (once) break;
-  await sleep(INTERVAL);
-} while (!stop);
+  await reportLimits();
+} else {
+  await listenForCalls();
+}

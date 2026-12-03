@@ -21,7 +21,7 @@
 - PC 작업함은 로컬 주소에서만 열리며 한 번에 한 작업을 실행합니다. 실제 작업 성공 여부와 생성 파일·URL은 실행 결과에서 확인합니다. 권한·로그인 문제로 막힌 경우에도 모델이 설명을 반환할 수 있습니다.
 - PC 작업함은 승인된 지시를 별도 CLI 세션으로 실행합니다. Codex 데스크톱의 기존 채팅으로 자동 편입되는 기능은 포함하지 않습니다.
 
-기본 감시 대상은 대회의실과 지휘실입니다. 60초 주기에서 호출이 없는 기본 읽기는 하루 약 14,400건입니다(2개 방 × 최근 5건 × 1,440회). 호출을 발견한 방은 추가로 최근 60건을 읽으며, 모델별 중복 답변 확인 조회가 더해집니다. 호출이 잦으면 5만 건을 넘을 수 있습니다. PC 작업함의 결과 보고는 쓰기 요청이며 대화 목록을 추가로 폴링하지 않습니다.
+대회의실과 지휘실은 새 글을 실시간으로 구독합니다. 처음 연결하거나 다시 연결할 때 최근 60건까지 읽고, 이후에는 변경분을 받습니다.
 
 PC에 로그인된 **Claude Code**(`claude`)·**Codex CLI**(`codex`) 구독으로 대회의실에 답합니다.
 API 키·Cloudflare 필요 없음. 대신 **PC가 켜져 있고 이 창이 열려 있는 동안만** 답합니다.
@@ -44,10 +44,10 @@ irm https://raw.githubusercontent.com/Jc2-Lee/AI-office/main/pc-watcher/install-
    - 또는 터미널에서 `node pc-watcher/watch.mjs`
 
 창에 `▶ 감시 시작` 이 뜨면 끝. 앱에서 `Claude 나와라`, `@GPT 의견 줘`, `@all …` 로 부르면
-기본 설정에서는 대회의실을 60초마다 확인한 뒤 답변을 만들기 시작합니다. 실제 답변 시간은 모델 처리 시간에 따라 달라집니다.
+호출을 수신하면 답변 작성을 시작합니다. 완료 시간은 모델에 따라 달라집니다.
 
 ## 어떻게 동작하나
-- 기본적으로 60초마다 대회의실과 지휘실의 최근 5건씩 확인합니다. 호출이 있으면 대화 맥락을 위해 최근 60건을 가져옵니다 (Firestore REST).
+- 직접 실행할 때는 pc-watcher에서 먼저 `npm ci`로 실시간 수신 모듈을 설치하세요.
 - 재찬님(`senderId: "me"`) 메시지 중 Claude/클로드 · GPT/지피티 · @all 을 부른 것만 골라
   - Claude → `claude -p --tools ""` (도구 없이 글만 씀)
   - GPT → `codex exec --model gpt-6.1-sol --skip-git-repo-check -`
@@ -60,7 +60,6 @@ irm https://raw.githubusercontent.com/Jc2-Lee/AI-office/main/pc-watcher/install-
 | 이름 | 기본값 | 설명 |
 |---|---|---|
 | `ROOMS` | `great,command` | 감시할 방, 쉼표 구분 |
-| `INTERVAL` | `60` | 확인 주기(초, 최소 15) |
 | `SINCE_MIN` | `10` | 처음 켤 때 몇 분 전 호출까지 답할지 |
 | `BOTS` | `claude,gpt` | 답할 AI. 설치 안 된 건 자동으로 건너뜀 |
 | `CLAUDE_CMD` / `CODEX_CMD` | 위 명령 | 모델을 바꾸려면 예: `CLAUDE_CMD="claude -p --tools \"\" --model sonnet"` |

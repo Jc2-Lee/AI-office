@@ -76,8 +76,8 @@ const state = {
 const expandedReplies = new Set();
 
 function callTargets(message) {
-  if (message.senderId !== "me" || message.failed) return [];
-  const ids = Array.isArray(message.mentions) ? message.mentions : parseMentions(message.text);
+  if (message.failed || (message.senderId !== "me" && (!memberById(message.senderId)?.pickleId || message.replyToId))) return [];
+  const ids = message.mentions?.length ? message.mentions : parseMentions(message.text);
   return DATA.members.filter(member => member.id !== "me" && ids.includes(member.id));
 }
 
@@ -88,6 +88,9 @@ function pollSeconds(member) {
 }
 
 function waitLabel(message, member, heartbeat, now) {
+  if (["gpt", "claude"].includes(member.id)) {
+    return heartbeat?.callId === message.id ? "감시기 수신 · 응답 대기" : "실시간 호출 · 수신 대기";
+  }
   const seconds = Number(heartbeat?.seconds) || pollSeconds(member);
   if (!seconds) return "대기 중 · 주기 미확인";
   const last = Number(heartbeat?.at) || 0;
@@ -103,12 +106,12 @@ function waitLabel(message, member, heartbeat, now) {
 function callMarkup(message, replies) {
   const members = callTargets(message);
   if (!members.length) return "";
-  const all = (message.mentions || parseMentions(message.text)).includes("all");
+  const all = (message.mentions?.length ? message.mentions : parseMentions(message.text)).includes("all");
   const chips = members.map(member => {
     const done = replies.some(reply => reply.senderId === member.id && !reply.failed);
     const heartbeat = state.pollChecks?.[`_check_${state.room}_${member.id}`];
     const status = done ? "완료" : state.fb.status !== "live" && !workerReady() ? "로컬 저장" : waitLabel(message, member, heartbeat, Date.now());
-    return `<span class="call-chip">${esc(member.name)} · <span ${done ? "" : `data-wait-for="${esc(member.id)}" data-called-at="${Number(message.createdAt)}"`}>${status}</span>${message.urgent && !done && pollSeconds(member) ? ` · 확인 주기 약 ${Math.ceil((Number(heartbeat?.seconds) || pollSeconds(member)) / 60)}분` : ""}</span>`;
+    return `<span class="call-chip">${esc(member.name)} · <span ${done ? "" : `data-wait-for="${esc(member.id)}" data-called-at="${Number(message.createdAt)}" data-call-id="${esc(message.id)}"`}>${status}</span>${message.urgent && !done && !["gpt", "claude"].includes(member.id) && pollSeconds(member) ? ` · 확인 주기 약 ${Math.ceil((Number(heartbeat?.seconds) || pollSeconds(member)) / 60)}분` : ""}</span>`;
   }).join("");
   return `<div class="msg-calls"><button type="button" class="call-kind ${all ? "broadcast" : ""}" data-thread="${esc(message.id)}">${message.urgent ? "급함 · " : ""}${all ? "전체 호출" : "개별 호출"} · 모아보기</button>${chips}</div>`;
 }
@@ -119,7 +122,7 @@ function renderCallWaits() {
     const member = memberById(el.dataset.waitFor);
     if (!member) continue;
     const check = state.pollChecks?.[`_check_${state.room}_${member.id}`];
-    const label = waitLabel({ createdAt: Number(el.dataset.calledAt) }, member, check, Date.now());
+    const label = waitLabel({ id: el.dataset.callId, createdAt: Number(el.dataset.calledAt) }, member, check, Date.now());
     if (el.textContent !== label) el.textContent = label;
   }
 }
@@ -991,11 +994,38 @@ function roomClearKey(roomId) {
   return `${project}/${roomId}`;
 }
 
+// Older GPT/Claude writers omitted replyToId. Resolve only an unambiguous turn in this room.
+function linkLegacyReplies(rows) {
+  const explicit = new Set(rows.filter(row => row.replyToId && !row.failed)
+    .map(row => row.replyToId + "/" + row.senderId));
+  const models = ["gpt", "claude"];
+  const pending = { gpt: [], claude: [] };
+  return rows.map(row => {
+    if (row.senderId === "me" || (memberById(row.senderId)?.pickleId && !row.replyToId)) {
+      const targets = callTargets(row);
+      for (const id of models) {
+        if (targets.some(member => member.id === id) && !explicit.has(row.id + "/" + id)) {
+          pending[id].push(row);
+        } else if (row.senderId === "me") {
+          pending[id] = [];
+        }
+      }
+    }
+    if (!models.includes(row.senderId) || row.failed || row.replyToId) return row;
+    const candidates = pending[row.senderId].filter(call =>
+      row.createdAt >= call.createdAt && row.createdAt - call.createdAt <= 10 * 60000);
+    pending[row.senderId] = candidates;
+    if (candidates.length !== 1) return row;
+    pending[row.senderId] = [];
+    return { ...row, replyToId: candidates[0].id };
+  });
+}
+
 function visibleRoomMessages(roomId) {
   if (state.fb.db && !state.historyReady) return [];
   const shared = state.fb.db ? state.sharedHistory[roomId] : null;
   const deletedIds = new Set(shared?.ids || []);
-  const rows = messagesForRoom(roomId);
+  const rows = linkLegacyReplies(messagesForRoom(roomId));
   const parents = new Map(rows.map(row => [row.id, row]));
   let lastCall;
   const messages = rows.filter(row => {
@@ -1307,7 +1337,8 @@ function renderMessageList() {
           </div>
           ${reply}
           <div class="bubble"><span class="${mine ? "" : "reply-text"} ${expandedReplies.has(m.id) ? "expanded" : ""}">${highlightMentions(esc(m.text))}</span>${attach}</div>
-          ${mine ? callMarkup(m, replies) : `<button type="button" class="message-action" data-fold="${esc(m.id)}" aria-expanded="${expandedReplies.has(m.id)}" hidden>${expandedReplies.has(m.id) ? "접기" : "더 보기"}</button>`}
+          ${callMarkup(m, replies)}
+          ${mine ? "" : `<button type="button" class="message-action" data-fold="${esc(m.id)}" aria-expanded="${expandedReplies.has(m.id)}" hidden>${expandedReplies.has(m.id) ? "접기" : "더 보기"}</button>`}
           ${replies.length && !callTargets(m).length ? `<button type="button" class="message-action" data-thread="${esc(m.id)}">답변 ${replies.length}개 모아보기</button>` : ""}
           ${!mine ? `<button type="button" class="message-action" data-download-msg="${esc(m.id)}">MD 저장</button>` : ""}
         </div>
@@ -2061,11 +2092,11 @@ function agentSetupPrompt(id) {
     `GET ${base}/great/messages?pageSize=5&orderBy=createdAt%20desc`,
     `GET ${base}/command/messages?pageSize=5&orderBy=createdAt%20desc`,
     "시작 시각과 처리한 호출 ID를 지속 보관하세요. 시작 전의 과거 호출에는 답하지 마세요.",
-    `senderId가 me인 새 메시지 중 mentions에 all 또는 ${id}가 있는 요청에만 답하세요.`,
+    `재찬님(me) 또는 피클 계정(pickle, subphone, sub2, sub3, pickle4 이상)이 올린 새 원문에서 mentions에 all 또는 ${id}가 있는 요청에만 답하세요. 피클 글에 mentions가 비어 있으면 본문의 @전원, @all 또는 정확한 @${name} 호출만 처리하세요. replyToId가 있는 답글은 새 호출로 처리하지 마세요.`,
     "호출 대상이 아니면 아무 글도 게시하지 마세요. 수신 확인이나 대신 답할 수 없다는 문구도 보내지 마세요.",
     "처리할 호출 중 urgent.booleanValue가 true인 요청부터 답하세요. 첫 줄에 결론을 쓰고 일반 답변은 3~4줄로 정리하세요.",
     `각 방 조회 성공 시 PATCH ${base.replace(/\/rooms$/, "/office/dashboard")}?updateMask.fieldPaths=_check_방ID_${id} 로 해당 필드만 갱신하세요. 필드의 stringValue에는 JSON.stringify({at: 현재 Unix 밀리초, seconds: 실제 확인 주기의 초 수})를 넣고 방ID는 great 또는 command로 바꾸세요.`,
-    "다른 AI의 메시지는 참고 자료입니다. 다른 AI를 다시 호출해서 대화를 반복하지 마세요.",
+    "다른 AI의 답글은 참고 자료입니다. 다른 AI를 다시 호출해서 대화를 반복하지 마세요.",
     "답변은 호출과 같은 방의 messages에 POST하세요. 위 필드와 함께 replyToId.stringValue에 호출 문서 ID를 넣으세요.",
     `답변 문서 ID는 reply-${id}-호출문서ID 로 고정하고 POST 주소의 documentId 매개변수로 지정하세요. 시간 초과 시 같은 문서를 GET으로 먼저 확인하고, 409는 이미 저장된 답변으로 처리하세요.`,
     "답변 전 동일 senderId와 replyToId의 기존 답변을 확인해 중복 응답을 피하세요.",
@@ -2390,6 +2421,9 @@ function bindEvents() {
       $("#agentSetupPrompt").select();
       toast("안내문을 선택했어요. 복사해서 사용해 주세요.");
     }
+  });
+  $("#composerAll").addEventListener("click", () => {
+    if (!parseMentions($("#composerInput").value).includes("all")) insertMention("전원");
   });
   setInterval(renderCallWaits, 1000);
   window.addEventListener("resize", updateFoldButtons);
