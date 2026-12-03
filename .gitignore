@@ -6,3 +6,5 @@ pc-watcher/answered.json
 pc-watcher/watch.lock
 pc-watcher/work/
 meeting-mobile-review.png
+
+pc-watcher/node_modules/

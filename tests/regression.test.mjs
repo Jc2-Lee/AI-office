@@ -158,6 +158,20 @@ test("호출 대기는 모델별 기준으로 계산하고 같은 호출의 답�
   assert.deepEqual(Array.from(h.api.visibleRoomMessages("great"), m => m.id), [call.id]);
 });
 
+test("원문 ID 없는 기존 GPT·Claude 답변도 단일 전원 호출의 대기를 끝낸다", () => {
+  const h = app();
+  const call = { id: "all", senderId: "me", text: "@전원 확인", createdAt: 1000 };
+  const gpt = { id: "g", senderId: "gpt", text: "결론", createdAt: 2000 };
+  const claude = { id: "c", senderId: "claude", text: "결론", createdAt: 3000 };
+  h.api.state.messages.great = [call, gpt, claude];
+  const replies = h.api.visibleRoomMessages("great").filter(row => row.replyToId === call.id);
+  assert.equal(replies.length, 2);
+  assert.match(h.api.callMarkup(call, replies), /GPT · <span >완료/);
+  assert.match(h.api.callMarkup(call, replies), /Claude · <span >완료/);
+  h.api.state.messages.great.splice(1, 0, { ...call, id: "overlap", createdAt: 1500 });
+  assert.ok(!h.api.visibleRoomMessages("great").find(row => row.id === "g").replyToId);
+});
+
 test("전송 재시도는 동일 ID를 유지하고 이미 저장된 메시지를 다시 쓰지 않는다", async () => {
   const h = app();
   const { fs, writes } = firestore(h);
@@ -297,6 +311,39 @@ test("PC 감시기는 전원 호출을 병렬 처리하고 다른 호출의 답�
   await result;
   assert.equal(posts.length, 1);
   assert.equal(c.state.answered["great/new-call/claude"], "skipped-already-answered");
+});
+
+test("사용자·피클의 전원 호출은 두 PC 모델에 전달하고 답글은 재호출하지 않는다", () => {
+  const watcher = read("pc-watcher/watch.mjs");
+  const c = vm.createContext({ process: { env: {} }, ALL: /^(?:전원|모두)\s/ });
+  vm.runInContext(watcher.slice(watcher.indexOf("function detectTargets"), watcher.indexOf("function val(")), c);
+  for (const senderId of ["me", "pickle", "pickle4"]) {
+    assert.deepEqual(Array.from(c.callTargets({ senderId, text: "@전원 의견 주세요" })), ["claude", "gpt"]);
+    assert.deepEqual(Array.from(c.callTargets({ senderId, text: "@뮤즈1 GPT 의견을 요약" })), []);
+  }
+  assert.deepEqual(Array.from(c.callTargets({ senderId: "pickle", replyToId: "parent", text: "@전원" })), []);
+});
+
+test("실시간 구독은 빈 방에서 대기하고 같은 호출을 다시 수신해도 한 번만 처리한다", async () => {
+  const watcher = read("pc-watcher/watch.mjs");
+  const feed = watcher.slice(watcher.indexOf("  for (const room of ROOMS)", watcher.indexOf("async function listenForCalls")), watcher.indexOf("/* ── AI 한도", watcher.indexOf("async function listenForCalls")));
+  const answered = new Set(), calls = [];
+  const c = vm.createContext({
+    ROOMS: ["great"], db: {}, collection() {}, query() {}, orderBy() {}, limit() {}, FULL_SIZE: 60,
+    onSnapshot(_q, _options, next) { c.receive = next; }, log() {}, pauseUntil: 0,
+    pendingTargets: (_room, msg) => msg.text === "@전원" && !answered.has(msg.id) ? ["gpt", "claude"] : [],
+    handleCall: async (_room, msg) => { calls.push(msg.id); answered.add(msg.id); },
+    lastLimitsAt: Date.now(), LIMITS_EVERY: 600000, setTimeout, clearTimeout
+  });
+  vm.runInContext("(function(){"+feed+")()", c);
+  const snap = (...docs) => ({metadata: {fromCache: false}, docs});
+  const call = {id:"call", data: () => ({senderId:"me", text:"@전원", createdAt:123})};
+  c.receive(snap());
+  assert.deepEqual(calls, []);
+  c.receive(snap(call)); c.receive(snap(call));
+  await new Promise(resolve => setImmediate(resolve));
+  c.receive(snap(call));
+  assert.deepEqual(calls, ["call"]);
 });
 
 test("300개 제한은 최신 메시지를 조회하고 화면은 시간순으로 정렬한다", () => {
@@ -545,7 +592,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.21"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.22"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
