@@ -293,6 +293,8 @@ async function handleChat(request, env, origin) {
   const tokens = Array.from(userText.matchAll(/@([가-힣A-Za-z0-9_]+)/g), match => match[1].toLowerCase());
   const all = tokens.some(token => ["all", "전원", "모두"].includes(token)) ||
     (!tokens.length && /^\s*(?:all|모두|전원)(?=[\s!?.,~]|$)/i.test(userText));
+  const leading = userText.match(/^\s*(?:\/(?:작업|실행)\s+)?([가-힣A-Za-z0-9_]+?)(?:야|아)?(?=[\s,，.!?:~…]|$)/);
+  if (!tokens.length && leading) tokens.push(leading[1].toLowerCase());
   const aliases = { gpt: ["gpt", "chatgpt", "codex", "지피티", "쥐피티", "챗지피티", "코덱스"], claude: ["claude", "클로드"] };
   const wanted = (target === "both" ? ["gpt", "claude"] : [target]).filter(id =>
     all || tokens.some(token => aliases[id].includes(token)));

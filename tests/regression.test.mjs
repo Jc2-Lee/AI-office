@@ -592,7 +592,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.7.1"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.7.2"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
@@ -707,4 +707,14 @@ test("수동 뮤즈 계정을 보존하고 다음 초대에 고정 ID를 넣는�
   assert.match(text, /agent-check-muse4-second/);
   assert.match(text, /invite=second/);
   assert.doesNotMatch(text, /<내ID>|<임의값>/);
+});
+
+test("첫머리 이름은 직접 호출하고 본문 언급은 조용히 둔다", () => {
+  const h = app();
+  for (const [text, expected] of [
+    ["뮤즈3, GPT 의견 요약해 줘", ["muse3"]], ["뮤즈2야 확인해 줘", ["muse"]],
+    ["피클1 확인해 줘", ["subphone"]], ["클로드야 정리해 줘", ["claude"]],
+    ["오늘 GPT 의견 요약해 줘", []], ["뮤즈3 @GPT 확인해 줘", ["gpt"]],
+    ["뮤즈30 확인해 줘", []], ["나 오늘 바빠", []]
+  ]) assert.deepEqual(Array.from(h.api.parseMentions(text)), expected, text);
 });

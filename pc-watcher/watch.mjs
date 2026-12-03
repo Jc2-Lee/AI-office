@@ -82,6 +82,8 @@ function detectTargets(text, strict = false) {
   const s = String(text || "");
   const tokens = Array.from(s.matchAll(/@([가-힣A-Za-z0-9_]+)/g), match => match[1].toLowerCase());
   if (tokens.some(token => ["all", "전원", "모두"].includes(token)) || (!tokens.length && !strict && ALL.test(s))) return ["claude", "gpt"];
+  const leading = s.match(/^\s*(?:\/(?:작업|실행)\s+)?([가-힣A-Za-z0-9_]+?)(?:야|아)?(?=[\s,，.!?:~…]|$)/);
+  if (!tokens.length && leading) tokens.push(leading[1].toLowerCase());
   const ids = [];
   if (tokens.some(token => ["gpt", "chatgpt", "codex", "지피티", "쥐피티", "챗지피티", "코덱스"].includes(token))) ids.push("gpt");
   if (tokens.some(token => ["claude", "클로드"].includes(token))) ids.push("claude");
