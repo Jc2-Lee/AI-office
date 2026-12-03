@@ -283,7 +283,18 @@ const LOCK = join(HERE, "watch.lock");
 try {
   const pid = Number(readFileSync(LOCK, "utf8"));
   if (pid && pid !== process.pid) {
-    try { process.kill(pid, 0); console.log(`이미 감시기가 실행 중입니다 (PID ${pid}). 이 창은 닫아도 됩니다.`); process.exit(0); }
+    try {
+      process.kill(pid, 0);
+      // Windows can reuse a stale watcher PID for another app after a reboot.
+      const probe = IS_WIN && Number.isSafeInteger(pid) ? spawnSync("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-Command",
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; if ($p.Name -eq 'node.exe' -and $p.CommandLine -match 'watch\\.mjs') { exit 0 }; exit 3`
+      ], { windowsHide: true, timeout: 10000, stdio: "ignore" }) : null;
+      if (probe?.status !== 3) {
+        console.log(`이미 감시기가 실행 중입니다 (PID ${pid}). 이 창은 닫아도 됩니다.`);
+        process.exit(0);
+      }
+    }
     catch (e) { /* 죽은 프로세스의 잠금 파일 → 무시 */ }
   }
 } catch (e) { /* 잠금 파일 없음 */ }
