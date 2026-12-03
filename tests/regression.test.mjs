@@ -91,6 +91,23 @@ test("전체 호출은 피클들과 뮤즈를 포함한 등록 멤버 ID를 멘�
   assert.ok(!h.api.parseMentions("@뮤즈1").includes("muse"));
 });
 
+test("피클 등록 목록을 다시 받아도 이름과 개별 호출 대상이 유지된다", () => {
+  const h = app();
+  const { listeners } = firestore(h);
+  h.api.subscribeSharedHistory();
+  const snapshot = { exists: () => true, data: () => ({ _pickleAccounts: ["jchan04", "jchan04", "new_id"] }) };
+  listeners[0].next(snapshot);
+  listeners[0].next(snapshot);
+  for (const [name, account, id] of [
+    ["피클", "jc2crop", "pickle"], ["피클1", "jchan01", "subphone"],
+    ["피클2", "jchan02", "sub2"], ["피클3", "jchan03", "sub3"],
+    ["피클4", "jchan04", "pickle4"], ["피클5", "new_id", "pickle5"]
+  ]) {
+    for (const alias of [name, account]) assert.deepEqual(Array.from(h.api.parseMentions("@" + alias)), [id]);
+    assert.ok(h.api.parseMentions("@all").includes(id));
+  }
+});
+
 test("계정별 연결 확인은 자기 ID와 확인글이 함께 일치해야 한다", () => {
   const h = app();
   const prompt = h.api.agentSetupPrompt("muse10");
@@ -131,7 +148,7 @@ test("호출 대기는 모델별 기준으로 계산하고 같은 호출의 답�
   h.api.trackCall(call, "great");
   h.api.trackCall(call, "great");
   let records = JSON.parse(h.storage.get(h.api.KEYS.calls));
-  assert.equal(records.length, 3);
+  assert.deepEqual(records.map(call => call.model).sort(), ["claude", "gpt", "pickle", "sub2", "sub3", "subphone"]);
   assert.match(h.element("#callWaits").innerHTML, /피클.*예상 대기 4:59|피클.*예상 대기 5:00/s);
   h.api.state.messages.great = [
     { senderId: "gpt", replyToId: "older-call", createdAt: at + 1 },
@@ -537,7 +554,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.19"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.20"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);

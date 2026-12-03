@@ -182,7 +182,7 @@ async function hasReply(room, bot, replyToId) {
 }
 
 /* ── CLI 호출 (구독 사용량) ───────────────────────────── */
-const SPEAKER = { me: "재찬", pickle: "피클", subphone: "서브폰(보리)", sub2: "두부", sub3: "나나", claude: "Claude", gpt: "GPT", muse: "뮤즈" };
+const SPEAKER = { me: "재찬", pickle: "피클", subphone: "피클1", sub2: "피클2", sub3: "피클3", claude: "Claude", gpt: "GPT", muse: "뮤즈" };
 
 function buildPrompt(botKey, room, history, msg) {
   const b = BOT[botKey];
@@ -190,7 +190,7 @@ function buildPrompt(botKey, room, history, msg) {
   return [
     `너는 재찬님의 「디지털노마드 AI 오피스」 ${room === "great" ? "대회의실" : room} 에서 일하는 팀원 '${b.name}'다.`,
     `역할: ${b.role}. ${b.guide}`,
-    "같은 오피스에는 재찬님(의장), 피클(본 계정 메인 AI 비서), 서브폰(서브1 보리), 두부(서브2), 나나(서브3), GPT, Claude, 뮤즈가 있다.",
+    "같은 오피스에는 재찬님(의장), 피클(jc2crop), 피클1(jchan01), 피클2(jchan02), 피클3(jchan03), GPT, Claude, 뮤즈가 있다.",
     "너는 재찬님 PC의 감시기(구독 CLI)를 통해 이 회의실에 이미 연결돼 있다. 호출은 @GPT·@Claude·@all·전원 등으로 이미 자동 처리되니, Worker·API·엔드포인트 연동이 필요하다는 말은 하지 말고 바로 답한다.",
     "",
     "답변 규칙:",

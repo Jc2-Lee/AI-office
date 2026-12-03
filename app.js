@@ -83,7 +83,12 @@ const CALL_MODELS = {
 function trackCall(message, roomId) {
   if (message.senderId !== "me" || (state.fb.status !== "live" && !workerReady())) return;
   const targets = detectAiTargets(message.text);
-  if (AI_CALL_ALL.test(message.text) || /@?피클/.test(message.text)) targets.unshift("pickle");
+  const mentions = parseMentions(message.text);
+  for (const member of DATA.members.filter(member => member.pickleId)) {
+    if (mentions.includes(member.id) || new RegExp(`(?:^|\\s)${member.name}(?![0-9])`).test(message.text)) {
+      targets.push(member.id);
+    }
+  }
   if (!targets.length && workerReady() && workerConfig().auto) targets.push("gpt", "claude");
   const key = roomClearKey(roomId);
   const records = store.get(KEYS.calls, []);
@@ -102,7 +107,7 @@ function renderCallWaits() {
   const now = Date.now();
   const key = roomClearKey(state.room);
   const records = store.get(KEYS.calls, []);
-  const calls = records.filter(call => call.key === key && CALL_MODELS[call.model]);
+  const calls = records.filter(call => call.key === key && (memberById(call.model)?.pickleId || CALL_MODELS[call.model]));
   if (!calls.length) { box.hidden = true; return; }
   const messages = messagesForRoom(state.room);
   const local = store.get(KEYS.clearedRooms, {})[key];
@@ -112,7 +117,8 @@ function renderCallWaits() {
     if ((state.fb.db && !state.historyReady) || shared?.ids?.includes(call.id) ||
         (shared?.before && call.at <= shared.before) || local?.ids?.includes(call.id) ||
         (local?.at && call.at < local.at)) return "";
-    const model = CALL_MODELS[call.model];
+    const member = memberById(call.model);
+    const model = member?.pickleId ? { name: member.name, seconds: 300 } : CALL_MODELS[call.model];
     const reply = messages.find(message => !message.failed && message.senderId === call.model && message.replyToId === call.id);
     if (reply && !call.done) { call.done = now; changed = true; }
     if (call.done && now - call.done > 30000) return "";
@@ -120,8 +126,8 @@ function renderCallWaits() {
     const remaining = model.seconds - elapsed;
     const seconds = Math.abs(remaining);
     const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-    const unlinkedReply = call.model === "pickle" && messages.some(message =>
-      message.senderId === "pickle" && !message.replyToId && message.createdAt >= call.at);
+    const unlinkedReply = member?.pickleId && messages.some(message =>
+      message.senderId === call.model && !message.replyToId && message.createdAt >= call.at);
     const status = call.done ? "응답 도착" : remaining >= 0 ? `예상 대기 ${clock}` : `예상 시간 초과 +${clock}`;
     return `<div class="call-wait"><div><strong>${model.name}</strong> <span>${status}</span>
       ${unlinkedReply && !call.done ? '<small>새 메시지가 있어요 · 답변인지 확인해 주세요</small>' : ""}
@@ -159,7 +165,7 @@ function profileOf(id) {
   const base = memberById(id);
   if (!base) return null;
   const p = Object.assign({}, base, state.profiles[id] || {});
-  if (base.service === "Meta Muse") p.name = agentDisplayName(base);
+  if (base.service === "Meta Muse" || base.pickleId) p.name = agentDisplayName(base);
   // 실시간 모드: 방에 마지막으로 글 쓴 시각으로 상태를 계산합니다.
   const pr = state.presence && state.presence[id];
   if (pr) Object.assign(p, presenceOf(pr.at), { room: pr.room });
@@ -249,13 +255,13 @@ function todayLabel() {
   return `${d.getFullYear()}년 ${d.getMonth() + 1}월 ${d.getDate()}일 ${w}요일`;
 }
 function parseMentions(text) {
-  const names = ["all", "모두", "전원", "피클", "서브폰", "claude", "클로드", "gpt", "지피티", "codex", "코덱스", "뮤즈", "나", "대장님"];
+  const names = ["all", "모두", "전원", "claude", "클로드", "gpt", "지피티", "codex", "코덱스", "뮤즈", "나", "대장님"];
   const found = [];
-  String(text || "").replace(/@([가-힣A-Za-z0-9]+)/g, (m, name) => {
+  String(text || "").replace(/@([가-힣A-Za-z0-9_]+)/g, (m, name) => {
     if (names.includes(name.toLowerCase())) found.push(name.toLowerCase());
     return m;
   });
-  String(text || "").replace(/@([가-힣A-Za-z0-9]+)/g, (_match, name) => {
+  String(text || "").replace(/@([가-힣A-Za-z0-9_]+)/g, (_match, name) => {
     const token = name.toLowerCase();
     const numberedMuse = token.match(/^(?:뮤즈|muse)([1-9]\d*)$/);
     const member = numberedMuse
@@ -359,6 +365,7 @@ function teardownFirebase() {
   if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} }
   if (state.historyUnsub) { try { state.historyUnsub(); } catch (e) {} }
   state.historyUnsub = null;
+  syncPickles([]);
   state.sharedHistory = {};
   state.historyReady = true;
   (state.office.unsubs || []).forEach(u => { try { u(); } catch (e) {} });
@@ -1046,6 +1053,7 @@ function subscribeSharedHistory() {
     if (state.fb.db !== db) return;
     const first = !state.historyReady;
     const data = snap.exists() ? snap.data() : {};
+    syncPickles(data._pickleAccounts);
     state.sharedHistory = Object.fromEntries(DATA.rooms.map(room => [room.id,
       normalizeChatHistory(data[`_chatHistory_${room.id}`])]));
     state.historyReady = true;
@@ -1249,7 +1257,7 @@ function renderMessageList() {
           <div class="cw-chips" hidden>
             <button class="cw-chip" data-quick="@all 오늘 할 일 세 가지로 정리해 줘" type="button">@all 오늘 할 일 정리</button>
             <button class="cw-chip" data-quick="@피클 아침 브리핑 요약해 줘" type="button">@피클 브리핑</button>
-            <button class="cw-chip" data-quick="@서브폰 스레드 점검하고 보고해 줘" type="button">@서브폰 스레드 점검</button>
+            <button class="cw-chip" data-quick="@피클1 스레드 점검하고 보고해 줘" type="button">@피클1 스레드 점검</button>
             ${workerOn ? `<button class="cw-chip" data-quick="@GPT 오늘 할 일 세 가지로 정리해 줘" type="button">@GPT 답받기</button>` : ""}
           </div>
           <div class="cw-note">${state.fb.status === "live" ? "⚡ 실시간 연결됨" : "📱 로컬 모드 · 이 기기에만 저장"} · rooms/${esc(state.room)}/messages${workerOn ? " · 🤖 @GPT/@Claude 응답 ON" : ""}</div>
@@ -1312,7 +1320,7 @@ function renderMessageList() {
 }
 
 function highlightMentions(safeText) {
-  return safeText.replace(/@([가-힣A-Za-z0-9]+)/g, match =>
+  return safeText.replace(/@([가-힣A-Za-z0-9_]+)/g, match =>
     parseMentions(match).length ? `<span class="mention">${match}</span>` : match);
 }
 
@@ -2001,9 +2009,9 @@ function renderAgentStatus() {
     : "로컬 모드입니다. 연결 설정에서 실시간 회의실에 연결해 주세요.";
   $("#agentStatusList").innerHTML = groups.map(group => `
     <section class="agent-status-group"><h4>${group.title}${group.members.length > 1 ? ` · ${group.members.length}개 계정` : ""}</h4>
-      ${group.members.map((member, index) => {
+      ${group.members.map(member => {
         const status = agentStatus(member);
-        const label = group.title === "피클" ? `${index + 1}. ${member.name}` : agentDisplayName(member);
+        const label = group.title === "피클" ? member.fullName : agentDisplayName(member);
         return `<div class="agent-status-row"><div><strong>${esc(label)}</strong><small>${esc(status.detail)}</small></div>
           <span class="agent-status-label ${status.label === "확인 전" ? "" : "received"}">${status.label}</span></div>`;
       }).join("")}
@@ -2073,13 +2081,53 @@ function updateAgentSetup() {
     : "연결 확인 전 · 아래 안내를 해당 계정의 AI에게 보내 주세요";
 }
 
-function openAgentSetup() {
-  closeSettings();
+function syncPickles(accounts) {
+  const ids = Array.isArray(accounts) ? accounts : [];
+  DATA.members = DATA.members.filter(member => !member.addedPickle);
+  for (const pickleId of ids) {
+    if (typeof pickleId !== "string" || !/^[a-z0-9_]{1,32}$/.test(pickleId) ||
+        DATA.members.some(member => member.pickleId === pickleId)) continue;
+    const number = DATA.members.filter(member => member.pickleId).length;
+    const name = `피클${number}`;
+    DATA.members.push({
+      id: `pickle${number}`, name, fullName: `${name} (${pickleId})`, pickleId, addedPickle: true,
+      service: "피클", aliases: [pickleId], avatarText: "📱", avatarKind: "emoji", color: "subphone",
+      role: "피클 계정", badge: "피클", detail: "", channels: [], status: "away", room: "great", lastSeen: ""
+    });
+  }
+  for (const room of DATA.rooms) room.members = DATA.members.map(member => member.id);
+  const sheet = $("#agentSetupSheet");
+  if (sheet && sheet.hidden === false) fillAgentSelect($("#agentSetupSelect").value);
+}
+
+async function addPickle() {
+  const field = $("#newPickleId");
+  const id = field.value.trim().toLowerCase();
+  if (!/^[a-z0-9_]{1,32}$/.test(id)) return toast("피클 ID는 영문, 숫자, 밑줄로 입력해 주세요.");
+  const existing = DATA.members.find(member => member.pickleId === id);
+  if (existing) { fillAgentSelect(existing.id); return toast("이미 등록된 계정이에요."); }
+  if (!state.fb.db || state.fb.status !== "live") return toast("실시간 회의실에 연결한 뒤 추가해 주세요.");
+  const fs = window.__aiOfficeFs;
+  try {
+    await fs.setDoc(fs.doc(state.fb.db, "office", "dashboard"), { _pickleAccounts: fs.arrayUnion(id) }, { merge: true });
+    const member = DATA.members.find(member => member.pickleId === id);
+    if (member) fillAgentSelect(member.id);
+    field.value = "";
+    toast("피클을 추가했어요. 연결 안내를 해당 계정에 보내 주세요.");
+  } catch { toast("계정 추가 실패 · 연결 상태를 확인해 주세요."); }
+}
+
+function fillAgentSelect(id) {
   const select = $("#agentSetupSelect");
   select.innerHTML = DATA.members.filter(member => member.service).map(member =>
     `<option value="${esc(member.id)}">${esc(agentDisplayName(member))} · ${esc(member.service)}</option>`).join("");
-  select.value = "pickle";
+  select.value = memberById(id) ? id : "pickle";
   updateAgentSetup();
+}
+
+function openAgentSetup() {
+  closeSettings();
+  fillAgentSelect("pickle");
   openSheet("#agentSetupSheet");
 }
 
@@ -2323,6 +2371,7 @@ function bindEvents() {
     closeSheets(true);
     openSettings();
   });
+  $("#addPickle").addEventListener("click", addPickle);
   $("#agentSetupSelect").addEventListener("change", updateAgentSetup);
   $("#agentSetupRefresh").addEventListener("click", updateAgentSetup);
   $("#agentSetupCopy").addEventListener("click", async () => {

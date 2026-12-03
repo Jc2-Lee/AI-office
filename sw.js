@@ -1,12 +1,12 @@
 /* 디지털노마드 AI 오피스 — 서비스 워커 (앱 셸 캐시) */
-const CACHE = "digitalnomad-office-v1.6.19";
+const CACHE = "digitalnomad-office-v1.6.20";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=1.6.19",
-  "./app.js?v=1.6.19",
-  "./data.js?v=1.6.19",
-  "./firebase-config.js?v=1.6.19",
+  "./styles.css?v=1.6.20",
+  "./app.js?v=1.6.20",
+  "./data.js?v=1.6.20",
+  "./firebase-config.js?v=1.6.20",
   "./manifest.json",
   "./assets/fonts/Pretendard-Regular.woff",
   "./assets/fonts/Pretendard-SemiBold.woff",
