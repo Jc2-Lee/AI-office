@@ -270,20 +270,87 @@ function invitePrompt(roomId = state.room) {
   ].join("\n");
 }
 
-async function copyInvitePrompt() {
-  const text = invitePrompt();
-  const field = $("#invitePromptText");
-  if (field) field.value = text;
-  try {
-    await navigator.clipboard.writeText(text);
-    toast("초대 문구를 복사했어요 · AI에게 붙여넣으세요", 2600);
-    return true;
-  } catch (e) {
-    openSheet("#inviteSheet");
-    if (field) { field.focus(); field.select(); }
-    toast("복사 권한이 없어 문구를 열었어요 · 길게 눌러 복사해 주세요", 3200);
-    return false;
+let museInvites = {};
+const inviteReceipts = new Map();
+let openedInvite = "";
+
+function nextMuseSlot(registry, used = []) {
+  for (let n = 3; n <= 10; n++) {
+    const id = "muse" + n;
+    if (!registry[id] && !used.includes(id)) return id;
   }
+  throw new Error("뮤즈 3~10번이 모두 배정됐어요.");
+}
+
+function showInvitation(id, entry) {
+  const member = memberById(id);
+  const name = agentDisplayName(member);
+  const url = new URL(officeUrl());
+  url.searchParams.set("invite", entry.code);
+  const prompt = invitePrompt(entry.room)
+    .replaceAll("<내ID>", id).replaceAll("<표시 이름>", name).replaceAll("<임의값>", entry.code)
+    .replace(officeUrl(), url.href);
+  $("#invitePromptText").value = `이 계정은 ${name}입니다. 회의실 senderId는 ${id}로 고정하세요.
+${prompt}`;
+  $("#inviteHelp").textContent = `${name} 초대 · 이 문구를 해당 계정 한 곳에 보내세요. 확인글이 도착하면 AI 현황에 표시됩니다.`;
+  openSheet("#inviteSheet");
+}
+
+function updateInviteRegistry(db, registry) {
+  museInvites = registry || {};
+  for (const [id, receipt] of inviteReceipts) {
+    if (museInvites[id]?.code !== receipt.code) {
+      receipt.stop(); inviteReceipts.delete(id);
+    }
+  }
+  for (const [id, entry] of Object.entries(museInvites)) {
+    if (!/^muse(?:[3-9]|10)$/.test(id) || !entry?.code || !DATA.rooms.some(r => r.id === entry.room)) continue;
+    if (!inviteReceipts.has(id)) {
+      const fs = window.__aiOfficeFs;
+      const receipt = { code: entry.code, confirmed: false };
+      receipt.stop = fs.onSnapshot(fs.doc(db, "rooms", entry.room, "messages", `agent-check-${id}-${entry.code}`), snap => {
+        if (state.fb.db !== db || museInvites[id]?.code !== entry.code) return;
+        const d = snap.data();
+        receipt.confirmed = d?.senderId === id && d?.text === "회의실 연결 확인 " + entry.code;
+        if (!$("#agentStatusSheet").hidden) renderAgentStatus();
+      }, err => console.warn("뮤즈 확인글 조회 실패", err));
+      inviteReceipts.set(id, receipt);
+    }
+    if (typeof location !== "undefined" && new URLSearchParams(location.search).get("invite") === entry.code && openedInvite !== entry.code) {
+      openedInvite = entry.code;
+      showInvitation(id, entry);
+      $("#newMuseInvite").hidden = true;
+    }
+  }
+}
+
+async function issueMuseInvite() {
+  const button = $("#newMuseInvite");
+  if (!state.fb.db || state.fb.status !== "live") return toast("실시간 회의실에 연결한 뒤 초대해 주세요.");
+  if (button.disabled) return;
+  button.disabled = true;
+  const db = state.fb.db, fs = window.__aiOfficeFs;
+  const room = state.room, code = uid();
+  const used = Object.values(state.messages).flat().filter(m => !m.seed && !m.failed).map(m => m.senderId);
+  try {
+    const ref = fs.doc(db, "office", "dashboard");
+    const id = await fs.runTransaction(db, async tx => {
+      const snap = await tx.get(ref);
+      const registry = snap.data()?._museInvites || {};
+      const slot = nextMuseSlot(registry, used);
+      tx.set(ref, { _museInvites: { [slot]: { room, code } } }, { merge: true });
+      return slot;
+    });
+    if (state.fb.db === db) showInvitation(id, { room, code });
+  } catch (e) { toast("초대 발급 실패 · " + e.message); }
+  finally { button.disabled = false; }
+}
+
+function openInvites() {
+  $("#newMuseInvite").hidden = false;
+  $("#invitePromptText").value = invitePrompt();
+  $("#inviteHelp").textContent = "뮤즈 계정을 추가하려면 새 뮤즈 초대를 누르세요. 기존 초대는 AI 현황에서 다시 열 수 있습니다.";
+  openSheet("#inviteSheet");
 }
 
 /* ── 테마 ─────────────────────────────────────────────── */
@@ -455,6 +522,8 @@ function teardownFirebase() {
   if (state.fb.unsub) { try { state.fb.unsub(); } catch (e) {} }
   if (state.historyUnsub) { try { state.historyUnsub(); } catch (e) {} }
   state.historyUnsub = null;
+  updateInviteRegistry(null, {});
+  openedInvite = "";
   state.pollChecks = {};
   syncPickles([]);
   state.sharedHistory = {};
@@ -1184,6 +1253,7 @@ function subscribeSharedHistory() {
     const first = !state.historyReady;
     const data = snap.exists() ? snap.data() : {};
     state.pollChecks = Object.fromEntries(Object.entries(data).filter(([key]) => key.startsWith("_check_")).map(([key, value]) => [key, parseJsonField(value)]));
+    updateInviteRegistry(db, data._museInvites);
     syncPickles(data._pickleAccounts);
     state.sharedHistory = Object.fromEntries(DATA.rooms.map(room => [room.id,
       normalizeChatHistory(data[`_chatHistory_${room.id}`])]));
@@ -2141,6 +2211,8 @@ function agentStatus(member) {
     message.senderId === member.id && !message.failed && !message.seed);
   const latest = messages.reduce((last, message) =>
     !last || message.createdAt > last.createdAt ? message : last, null);
+  if (inviteReceipts.get(member.id)?.confirmed) return { label: "확인글 수신", detail: "이 계정의 초대 확인글을 받았습니다" };
+  if (!latest && museInvites[member.id]) return { label: "초대 발급", detail: "계정의 연결 확인글을 기다리는 중" };
   if (!latest) return { label: "확인 전", detail: "불러온 대화에 수신 기록 없음" };
   const confirmation = messages.some(message => message.text.startsWith("회의실 연결 확인 "));
   return {
@@ -2171,7 +2243,7 @@ function renderAgentStatus() {
         const lastCheck = state.pollChecks?.[`_check_${state.room}_${member.id}`]?.at;
         if (Number.isFinite(lastCheck)) status.detail += " · 이 방 마지막 확인 " + fmtTime(lastCheck);
         const label = group.title === "피클" ? member.fullName : agentDisplayName(member);
-        return `<div class="agent-status-row"><div><strong>${esc(label)}</strong><small>${esc(status.detail)}</small></div>
+        return `<div class="agent-status-row"><div><strong>${esc(label)}</strong><small>${esc(status.detail)}</small>${museInvites[member.id] ? `<button class="message-action" type="button" data-reopen-invite="${esc(member.id)}">초대 다시 보기</button>` : ""}</div>
           <span class="agent-status-label ${status.label === "확인 전" ? "" : "received"}">${status.label}</span></div>`;
       }).join("")}
     </section>`).join("");
@@ -2559,7 +2631,12 @@ function bindEvents() {
     applyTheme(state.theme === "dark" ? "light" : "dark");
   });
   $("#compactBtn").addEventListener("click", () => applyCompact(!state.compact));
-  $("#inviteCopyBtn").addEventListener("click", copyInvitePrompt);
+  $("#inviteCopyBtn").addEventListener("click", openInvites);
+  $("#newMuseInvite").addEventListener("click", issueMuseInvite);
+  $("#agentStatusList").addEventListener("click", event => {
+    const id = event.target.closest("[data-reopen-invite]")?.dataset.reopenInvite;
+    if (id && museInvites[id]) showInvitation(id, museInvites[id]);
+  });
   $("#inviteSheetCopy").addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText($("#invitePromptText").value);
