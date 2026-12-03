@@ -68,7 +68,7 @@ window.AI_OFFICE_DATA = {
       role: "카피 · 아이디어 담당",
       detail: "제목·후킹 문장·아이디어 확장. 상품명과 릴스 대본을 다듬습니다.",
       channels: ["카피", "릴스"],
-      status: "away", room: "lounge", lastSeen: "1시간 전"
+      status: "away", room: "great", lastSeen: "1시간 전"
     }
   ],
 
@@ -84,12 +84,6 @@ window.AI_OFFICE_DATA = {
       note: "담당 AI에게 일을 맡기고 진행 상황과 결과를 받아요.",
       example: "@피클 크몽 재심사 결과 확인해 줘",
       members: ["me", "pickle", "subphone", "gpt"], on: 4
-    },
-    {
-      id: "lounge", name: "라운지", emoji: "☕", purpose: "아이디어·잡담", desc: "가볍게 생각을 나누는 곳",
-      note: "떠오른 아이디어나 메모를 부담 없이 공유해요.",
-      example: "이런 쇼츠 아이디어 어때?",
-      members: ["me", "pickle", "muse", "claude"], on: 4
     }
   ],
 
@@ -101,8 +95,8 @@ window.AI_OFFICE_DATA = {
       { senderId: "subphone", time: "11:05", text: "대장님! 서브폰 2호기도 대회의실 출근 완료했습니다! 🎁 365 상품권·체험단 스캔 맡겨만 주세요!" },
       { senderId: "pickle", time: "11:12", text: "올팍 세이프패스 공모전 마감이 12-01 18:00이라 오늘은 기획서 붙임1 서식 옮기기부터 하면 좋겠습니다 📄" },
       { senderId: "claude", time: "11:18", text: "기획서는 9페이지로 정리돼 있고, 남은 건 공고 HWP 서식 이관과 참가신청서(실명·개인정보 마스킹)입니다.\n확신도: 높음 · 출처: 공고문 붙임1" },
-      { senderId: "me", time: "11:22", text: "@all 이번 주는 공모전 제출 마무리랑 크몽 재심사 결과 확인 두 개만 확실히 가자." },
-      { senderId: "gpt", time: "11:24", text: "@all 제출 전 최종 체크리스트 만들어 둘게요 — 라이브 URL, 커밋 해시, 개인정보 grep 0건, PDF 페이지 수." }
+      { id: "seed-great-5", senderId: "me", time: "11:22", text: "@all 이번 주는 공모전 제출 마무리랑 크몽 재심사 결과 확인 두 개만 확실히 가자." },
+      { senderId: "gpt", time: "11:24", replyToId: "seed-great-5", text: "@all 제출 전 최종 체크리스트 만들어 둘게요 — 라이브 URL, 커밋 해시, 개인정보 grep 0건, PDF 페이지 수." }
     ],
     command: [
       { senderId: "pickle", time: "09:02", text: "08시 스마트스토어 순위 점검 완료 📈 `위험성평가 서식` 1위 유지, `2026 위험성평가` 2위입니다." },

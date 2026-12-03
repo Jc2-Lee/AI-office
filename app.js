@@ -21,7 +21,8 @@ const KEYS = {
   worker: "aiOffice.worker.v1",
   drafts: "aiOffice.drafts.v1",
   clearedRooms: "aiOffice.clearedRooms.v1",
-  failedMessages: "aiOffice.failedMessages.v1"
+  failedMessages: "aiOffice.failedMessages.v1",
+  calls: "aiOffice.calls.v1"
 };
 
 const store = {
@@ -51,6 +52,8 @@ const state = {
   localMessages: store.get(KEYS.messages, null),
   mentionOnly: false,
   roomMentionFilters: {},
+  threadId: "",
+  retrying: new Set(),
   fb: { config: null, db: null, app: null, unsub: null, status: "local", error: "", projectId: "" },
   limits: [],
   channels: [],
@@ -62,6 +65,59 @@ const state = {
   aiPendingNames: [],
   aiPendingCounts: {}
 };
+
+const CALL_MODELS = {
+  pickle: { name: "피클", seconds: 300 },
+  gpt: { name: "GPT", seconds: 60 },
+  claude: { name: "Claude", seconds: 60 }
+};
+
+function trackCall(message, roomId) {
+  if (message.senderId !== "me" || (state.fb.status !== "live" && !workerReady())) return;
+  const targets = detectAiTargets(message.text);
+  if (AI_CALL_ALL.test(message.text) || /@?피클/.test(message.text)) targets.unshift("pickle");
+  if (!targets.length && workerReady() && workerConfig().auto) targets.push("gpt", "claude");
+  const key = roomClearKey(roomId);
+  const records = store.get(KEYS.calls, []);
+  targets.forEach(model => {
+    if (!records.some(call => call.key === key && call.id === message.id && call.model === model)) {
+      records.push({ key, id: message.id, model, at: message.createdAt, text: message.text.slice(0, 60) });
+    }
+  });
+  store.set(KEYS.calls, records.slice(-100));
+  renderCallWaits();
+}
+
+function renderCallWaits() {
+  const box = $("#callWaits");
+  if (!box) return;
+  const now = Date.now();
+  const key = roomClearKey(state.room);
+  const messages = messagesForRoom(state.room);
+  const records = store.get(KEYS.calls, []);
+  let changed = false;
+  const html = records.filter(call => call.key === key && CALL_MODELS[call.model]).map(call => {
+    const model = CALL_MODELS[call.model];
+    const reply = messages.find(message => !message.failed && message.senderId === call.model && message.replyToId === call.id);
+    if (reply && !call.done) { call.done = now; changed = true; }
+    if (call.done && now - call.done > 30000) return "";
+    const elapsed = Math.max(0, Math.floor((now - call.at) / 1000));
+    const remaining = model.seconds - elapsed;
+    const seconds = Math.abs(remaining);
+    const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    const unlinkedReply = call.model === "pickle" && messages.some(message =>
+      message.senderId === "pickle" && !message.replyToId && message.createdAt >= call.at);
+    const status = call.done ? "응답 도착" : remaining >= 0 ? `예상 대기 ${clock}` : `예상 시간 초과 +${clock}`;
+    return `<div class="call-wait"><div><strong>${model.name}</strong> <span>${status}</span>
+      ${unlinkedReply && !call.done ? '<small>새 메시지가 있어요 · 답변인지 확인해 주세요</small>' : ""}
+      <small>${esc(call.text)}</small></div>
+      <button type="button" data-dismiss-call="${esc(call.id)}" data-call-model="${call.model}" aria-label="${model.name} 대기 표시 닫기">닫기</button></div>`;
+  }).join("");
+  if (changed) store.set(KEYS.calls, records);
+  // Preserve the dismiss button's focus while the clock ticks.
+  if (!box.contains?.(document.activeElement)) box.innerHTML = html;
+  box.hidden = !html;
+}
 
 /* ── 유틸 ─────────────────────────────────────────────── */
 function esc(s) {
@@ -134,10 +190,11 @@ function seedMessages() {
       const [hh, mm] = m.time.split(":").map(Number);
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, i);
       return {
-        id: `seed-${roomId}-${i}`,
+        id: m.id || `seed-${roomId}-${i}`,
         senderId: m.senderId,
         senderName: (memberById(m.senderId) || {}).name || m.senderId,
         text: m.text,
+        replyToId: m.replyToId,
         mentions: parseMentions(m.text),
         createdAt: d.getTime(),
         seed: true
@@ -253,8 +310,6 @@ async function initFirebase(config) {
     state.messages = {};
     renderMessages();
     subscribeRoom();
-    subscribeOffice();
-    subscribePresence();
     renderModeBadge();
     return true;
   } catch (e) {
@@ -314,26 +369,32 @@ function subscribeRoom() {
     if (state.fb.db !== db || state.fb.roomSubscription !== subscription) return;
     const list = snap.docs.map(doc => {
       const d = doc.data({ serverTimestamps: "estimate" }) || {};
+      const clientTime = typeof d.clientCreatedAt === "number" ? d.clientCreatedAt : Date.parse(d.clientCreatedAt);
       const ts = d.createdAt && typeof d.createdAt.toMillis === "function"
-        ? d.createdAt.toMillis() : (d.clientCreatedAt || Date.now());
+        ? d.createdAt.toMillis() : (Number.isFinite(clientTime) ? clientTime : Date.now());
       return {
         id: doc.id,
         senderId: d.senderId || "unknown",
         senderName: d.senderName || (memberById(d.senderId) || {}).name || "AI",
         text: d.text || "",
+        replyToId: typeof d.replyToId === "string" ? d.replyToId : "",
         mentions: Array.isArray(d.mentions) ? d.mentions : parseMentions(d.text),
         createdAt: ts,
-        clientCreatedAt: d.clientCreatedAt || 0,
+        clientCreatedAt: Number.isFinite(clientTime) ? clientTime : 0,
         attachment: d.attachmentName ? { name: d.attachmentName, type: d.attachmentType || "" } : null
       };
     }).sort((a, b) => (a.createdAt - b.createdAt) || (a.clientCreatedAt - b.clientCreatedAt));
     const nearBottom = isNearChatBottom();
+    const previousIds = new Set(messagesForRoom(roomId).map(message => message.id));
     const pending = state.pendingMessages[roomId];
     if (pending) list.forEach(message => pending.delete(message.id));
     state.messages[roomId] = list;
     if (state.view === "meeting" && state.tab === "chat") {
       renderMessages();
-      if (first || nearBottom) requestAnimationFrame(() => scrollChatToBottom());
+      if (!$("#chatSearchInput").value.trim() && (first || nearBottom)) {
+        if (first) revealNewMessages(new Set(list.slice(0, -1).map(message => message.id)));
+        else revealNewMessages(previousIds);
+      }
       else updateChatFade();
     }
     if (first) {
@@ -395,7 +456,9 @@ async function sendMessage() {
   if (state.sending) return;
   const roomId = state.room;
   const input = $("#composerInput");
-  const text = input.value.trim();
+  const body = input.value.trim();
+  const mode = $("#taskMode").value;
+  const text = body && mode && !/^\/(작업|실행)(?=\s|$)/.test(body) ? `${mode} ${body}` : body;
   if (!text && !state.pendingAttachment) { input.focus(); return; }
   if (text.length >= 4000) { toast("메시지는 4000자 미만으로 적어 주세요"); return; }
   state.sending = true;
@@ -417,6 +480,8 @@ async function sendMessage() {
   saveDraft();
   autoGrow();
   hideMentionPop();
+  setChatSearch(false);
+  state.threadId = "";
   const sendBtn = $("#sendBtn");
   sendBtn.disabled = true;
   if (state.mentionOnly && !msg.mentions.length) {
@@ -445,11 +510,9 @@ async function sendMessage() {
   }
   sendBtn.disabled = false;
   state.sending = false;
-  if (roomId === state.room) {
-    scrollChatToBottom();
-    input.focus();
-  }
+  if (roomId === state.room && !state.fb.db) scrollChatToBottom();
   if (!msg.failed) maybeAiReply(msg, roomId);
+  if (!msg.failed) trackCall(msg, roomId);
 }
 
 function pushLocalMessage(msg, roomId) {
@@ -563,6 +626,10 @@ function maybeAiReply(userMsg, roomId = state.room) {
   const w = workerConfig();
   if (!userMsg) return;
   if (userMsg.senderId !== "me") return; // AI 대신 말하기로 보낸 메시지는 제외
+  if (/^\s*\/(작업|실행)(?=\s|$)/.test(userMsg.text)) {
+    toast(state.fb.status === "live" ? "PC 감시기에 작업 요청을 남겼어요." : "로컬 모드입니다. 실시간 연결 후 작업을 요청해 주세요.", 4000);
+    return;
+  }
   const targets = detectAiTargets(userMsg.text);
   if (!w.url) {
     if (targets.length) {
@@ -599,6 +666,7 @@ function receiveWorkerReply(target, userMsg, history, roomId) {
   const name = AI_NAME[target];
   return callWorker(target, userMsg.text, history, roomId).then(async data => {
     const follow = roomId === state.room && isNearChatBottom();
+    const previousIds = new Set(messagesForRoom(roomId).map(message => message.id));
     const replies = Array.isArray(data.replies) ? data.replies : [];
     const errors = Array.isArray(data.errors) ? data.errors : [];
     for (const r of replies) {
@@ -629,9 +697,8 @@ function receiveWorkerReply(target, userMsg, history, roomId) {
         toast("AI 답변을 DB에 못 올렸어요 — 이 기기에만 표시됩니다", 3200);
       }
     }
-    if (follow && roomId === state.room && isNearChatBottom(380)) {
-      scrollChatToBottom();
-      requestAnimationFrame(() => scrollChatToBottom());
+    if (follow && roomId === state.room && state.fb.status !== "live") {
+      revealNewMessages(previousIds);
     } else if (roomId === state.room) {
       updateChatFade();
     }
@@ -816,6 +883,44 @@ function recoverFailedMessage(id) {
   toast("입력창으로 가져왔어요. 확인하고 다시 보내세요.");
 }
 
+async function retryFailedMessage(id) {
+  const roomId = state.room;
+  const key = roomClearKey(roomId);
+  if (state.retrying.has(id)) return;
+  if (state.fb.status !== "live" || !state.fb.db) {
+    toast("실시간 연결 후 다시 보내 주세요.");
+    return;
+  }
+  const failed = store.get(KEYS.failedMessages, {});
+  const message = (failed[key] || []).find(item => item.id === id);
+  if (!message) return;
+  state.retrying.add(id);
+  renderMessages();
+  try {
+    const fs = window.__aiOfficeFs;
+    const existing = await fs.getDoc(fs.doc(state.fb.db, "rooms", roomId, "messages", id));
+    if (!existing.exists()) await writeFirebaseMessage(message, roomId);
+    else {
+      const saved = existing.data();
+      if (saved.senderId !== message.senderId || saved.text !== message.text) throw new Error("저장된 메시지와 내용이 다릅니다.");
+    }
+    const records = store.get(KEYS.failedMessages, {});
+    records[key] = (records[key] || []).filter(item => item.id !== id);
+    store.set(KEYS.failedMessages, records);
+    const sent = { ...message, failed: false };
+    if (!(state.messages[roomId] || []).some(item => item.id === id)) {
+      (state.pendingMessages[roomId] ??= new Map()).set(id, sent);
+    }
+    trackCall(sent, roomId);
+    toast("전송을 확인했어요.");
+  } catch (error) {
+    toast(`재전송 실패 · ${error.message}`, 4000);
+  } finally {
+    state.retrying.delete(id);
+    if (state.room === roomId) renderMessages();
+  }
+}
+
 function roomClearKey(roomId) {
   const project = state.fb.status === "live" ? state.fb.projectId : "local";
   return `${project}/${roomId}`;
@@ -864,18 +969,85 @@ function openRoomHistory() {
   openSheet("#roomHistorySheet");
 }
 
+function messageName(message, profile = profileOf(message.senderId)) {
+  return message.senderId === "me" ? "나" : (profile?.name || message.senderName || "AI");
+}
+
+function setChatSearch(open, restoreFocus = false) {
+  const input = $("#chatSearchInput");
+  $("#chatSearch").hidden = !open;
+  $("#chatSearchBtn").setAttribute("aria-expanded", String(open));
+  if (open) input.focus();
+  else {
+    input.value = "";
+    if (restoreFocus) $("#chatSearchBtn").focus();
+  }
+}
+
+function jumpToReplySource(id) {
+  const find = () => $$(".message", $("#chatList")).find(message => message.dataset.id === id);
+  let source = find();
+  if (!source) {
+    const message = visibleRoomMessages(state.room).find(message => message.id === id);
+    if (!message) return;
+    if ($("#chatSearchInput").value.trim()) setChatSearch(false);
+    if (!(message.mentions || []).length) setMentionFilter(false);
+    renderMessages();
+    source = find();
+  }
+  if (!source) return;
+  source.focus({ preventScroll: true });
+  source.scrollIntoView({ block: "center" });
+}
+
 function renderMessages() {
+  renderCallWaits();
+  const scroll = $("#chatScroll");
+  const top = scroll.scrollTop || 0;
+  const rect = scroll.getBoundingClientRect?.();
+  const anchor = rect && $$(".message", $("#chatList")).find(message => message.getBoundingClientRect().bottom > rect.top);
+  const offset = anchor ? anchor.getBoundingClientRect().top - rect.top : 0;
+  renderMessageList();
+  const replacement = anchor && $$(".message", $("#chatList")).find(message => message.dataset.id === anchor.dataset.id);
+  scroll.scrollTop = replacement ? top + replacement.getBoundingClientRect().top - scroll.getBoundingClientRect().top - offset : top;
+}
+
+function revealNewMessages(previousIds) {
+  if ($("#chatSearchInput").value.trim()) return;
+  const scroll = $("#chatScroll");
+  const firstNew = $$(".message", $("#chatList")).find(message => !previousIds.has(message.dataset.id));
+  if (!firstNew) return;
+  scroll.scrollTop += Math.min(
+    scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+    firstNew.getBoundingClientRect().top - scroll.getBoundingClientRect().top - 12
+  );
+  updateChatFade();
+}
+
+function renderMessageList() {
   const list = visibleRoomMessages(state.room);
   const box = $("#chatList");
+  const query = $("#chatSearchInput").value.trim().normalize("NFC").toLowerCase();
   let shown = list;
-  if (state.mentionOnly) shown = list.filter(m => (m.mentions || []).length > 0);
+  const threadSource = list.find(message => message.id === state.threadId);
+  if (state.threadId && !threadSource) state.threadId = "";
+  $("#threadBar").hidden = !state.threadId;
+  if (state.threadId) shown = list.filter(message => message.id === state.threadId || message.replyToId === state.threadId);
+  if (state.mentionOnly) shown = shown.filter(m => (m.mentions || []).length > 0);
+  if (query) {
+    shown = shown.filter(message => [message.text, messageName(message), message.senderName, message.attachment?.name]
+      .some(value => String(value ?? "").normalize("NFC").toLowerCase().includes(query)));
+  }
+  $("#chatSearchStatus").textContent = query ? `검색 결과 ${shown.length}건 · 불러온 대화 기준` : "불러온 대화에서 검색";
 
   if (!shown.length) {
     const r = roomById(state.room);
-    if (state.mentionOnly) {
+    if (query) {
+      box.innerHTML = '<div class="chat-empty">검색어와 일치하는 메시지가 없어요.</div>';
+    } else if (state.mentionOnly) {
       box.innerHTML = `<div class="chat-empty">아직 멘션된 메시지가 없어요.<br>@all 로 지시를 남겨 보세요.</div>`;
     } else {
-      const workerOn = workerReady();
+    const workerOn = workerReady();
       const cleared = store.get(KEYS.clearedRooms, {})[roomClearKey(state.room)];
       if (cleared) {
         box.innerHTML = '<div class="chat-empty">이 기기에서 기존 대화를 숨겼어요.<br>이제 새 메시지가 여기에 표시돼요.</div>';
@@ -886,7 +1058,7 @@ function renderMessages() {
           <div class="cw-emoji">${r.emoji}</div>
           <div class="cw-title">${esc(r.name)}에 오셨습니다</div>
           <div class="cw-desc">${esc(r.note)}<br>@all 을 쓰면 전체 호출을 남겨요. 답변은 연결된 AI가 보내요.</div>
-          <div class="cw-chips">
+          <div class="cw-chips" hidden>
             <button class="cw-chip" data-quick="@all 오늘 할 일 세 가지로 정리해 줘" type="button">@all 오늘 할 일 정리</button>
             <button class="cw-chip" data-quick="@피클 아침 브리핑 요약해 줘" type="button">@피클 브리핑</button>
             <button class="cw-chip" data-quick="@서브폰 스레드 점검하고 보고해 줘" type="button">@서브폰 스레드 점검</button>
@@ -904,10 +1076,11 @@ function renderMessages() {
     return;
   }
 
+  const byId = new Map(list.map(message => [message.id, message]));
   let lastDate = "";
   const html = shown.map(m => {
     const mem = profileOf(m.senderId) || { name: m.senderName, color: "me", badge: "" };
-    const name = m.senderId === "me" ? "나" : (mem.name || m.senderName);
+    const name = messageName(m, mem);
     const color = mem.color || "me";
     const mine = m.senderId === "me";
     const dateKey = new Date(m.createdAt).toDateString();
@@ -917,21 +1090,32 @@ function renderMessages() {
       divider = `<div class="date-divider"><span>${fmtDateDivider(m.createdAt)}</span></div>`;
     }
     const badge = m.senderId === "me" ? "" : `<span class="msg-badge">${esc(mem.badge || "AI")}</span>`;
+    const replies = list.filter(message => message.replyToId === m.id && !message.failed).length;
     const attach = m.attachment ? `
       <div class="msg-attach">${m.attachment.dataUrl && String(m.attachment.type || "").startsWith("image/")
         ? `<img src="${m.attachment.dataUrl}" alt="${esc(m.attachment.name || "첨부 이미지")}" />`
         : `📎 ${esc(m.attachment.name || "첨부 파일")}`}</div>` : "";
+    const source = m.replyToId && byId.get(m.replyToId);
+    const reply = source ? `
+      <button class="msg-reply" type="button" data-reply-source="${esc(source.id)}">
+        <strong>${source.senderId === "me" ? "내 메시지 원문 보기" : `${esc(messageName(source))} 원문 보기`}</strong>
+        <span>${esc(String(source.text || source.attachment?.name || "").slice(0, 160))}</span>
+      </button>` : m.replyToId ? '<div class="msg-reply-unavailable">현재 대화에서 원문을 볼 수 없어요</div>' : "";
     return `${divider}
-      <div class="message ${mine ? "mine" : ""}" data-id="${esc(m.id)}">
+      <div class="message ${mine ? "mine" : ""}" data-id="${esc(m.id)}" tabindex="-1">
         <div class="msg-avatar avatar-${color}">${esc(mem.avatarText || name.slice(0, 1))}</div>
         <div class="msg-body">
           <div class="msg-top">
             <span class="msg-name">${esc(name)}</span>${badge}
             <span class="msg-time">${fmtTime(m.createdAt)}</span>
+            ${replies ? `<button type="button" class="message-action" data-thread="${esc(m.id)}">답변 ${replies}개 모아보기</button>` : ""}
             ${m.failed ? `<span class="msg-time">· 전송 실패</span>
+              <button class="message-action" type="button" data-retry-msg="${esc(m.id)}" ${state.retrying.has(m.id) ? "disabled" : ""}>${state.retrying.has(m.id) ? "전송 확인 중…" : "다시 보내기"}</button>
               <button class="failed-message-btn" type="button" data-recover-msg="${esc(m.id)}">입력창으로</button>` : ""}
           </div>
+          ${reply}
           <div class="bubble">${highlightMentions(esc(m.text))}${attach}</div>
+          ${!mine ? `<button type="button" class="message-action" data-download-msg="${esc(m.id)}">MD 저장</button>` : ""}
         </div>
       </div>`;
   }).join("");
@@ -952,7 +1136,7 @@ function updateChatFade() {
   const el = $("#chatScroll");
   if (!el) return;
   el.classList.toggle("scrolled", el.scrollTop > 3);
-  $("#chatLatestBtn").hidden = isNearChatBottom();
+  $("#chatLatestBtn").hidden = Boolean($("#chatSearchInput").value.trim()) || isNearChatBottom();
 }
 
 function isNearChatBottom(distance = 180) {
@@ -976,6 +1160,8 @@ function switchRoom(roomId) {
   saveDraft();
   state.roomAttachments[state.room] = state.pendingAttachment;
   state.room = roomId;
+  state.threadId = "";
+  setChatSearch(false);
   setMentionFilter(Boolean(state.roomMentionFilters[roomId]));
   updateAiTyping();
   restoreDraft();
@@ -994,6 +1180,7 @@ function switchRoom(roomId) {
 /* ── 뷰 전환 ─────────────────────────────────────────── */
 function showView(name) {
   state.view = name;
+  $("#lottoToggle").textContent = name === "lotto" ? "회의실" : "로또";
   $$(".view").forEach(v => { v.hidden = v.dataset.view !== name; });
   $$(".nav-item").forEach(b => {
     const active = b.dataset.view === name;
@@ -1001,10 +1188,6 @@ function showView(name) {
     if (active) b.setAttribute("aria-current", "page");
     else b.removeAttribute("aria-current");
   });
-  if (name === "meeting") {
-    // 뷰가 보인 뒤 스크롤을 아래로
-    requestAnimationFrame(() => scrollChatToBottom());
-  }
   if (!["bots", "memos"].includes(name)) state.lastNav = name;
   if (name === "map" && !$("#mapBody").children.length) renderMap();
   if (name === "dashboard" && !$("#dashboardBody").children.length) renderDashboard();
@@ -1571,7 +1754,7 @@ function updateComposerPlaceholder() {
   const author = state.author !== "me" && profileOf(state.author);
   input.placeholder = author
     ? `${author.name}(으)로 말하기`
-    : `예: ${roomById(state.room).example}`;
+    : "메시지 입력 · @로 AI 호출";
 }
 
 function renderComposerMeta() {
@@ -1824,6 +2007,23 @@ function insertMention(name) {
 
 /* ── 이벤트 연결 ─────────────────────────────────────── */
 function bindEvents() {
+  $("#callWaits").addEventListener("click", event => {
+    const button = event.target.closest("[data-dismiss-call]");
+    if (!button) return;
+    const key = roomClearKey(state.room);
+    store.set(KEYS.calls, store.get(KEYS.calls, []).filter(call =>
+      !(call.key === key && call.id === button.dataset.dismissCall && call.model === button.dataset.callModel)));
+    button.blur();
+    renderCallWaits();
+  });
+  setInterval(renderCallWaits, 1000);
+  $("#lottoToggle").addEventListener("click", () => {
+    if (state.view === "lotto") showView("meeting");
+    else {
+      renderLotto();
+      showView("lotto");
+    }
+  });
   $("#themeBtn").addEventListener("click", () => {
     applyTheme(state.theme === "dark" ? "light" : "dark");
   });
@@ -1887,15 +2087,69 @@ function bindEvents() {
 
   $("#chatScroll").addEventListener("scroll", updateChatFade, { passive: true });
   $("#chatList").addEventListener("click", event => {
+    const retry = event.target.closest("[data-retry-msg]");
+    if (retry) retryFailedMessage(retry.dataset.retryMsg);
+    const thread = event.target.closest("[data-thread]");
+    if (thread) {
+      state.threadId = thread.dataset.thread;
+      setChatSearch(false);
+      setMentionFilter(false);
+      renderMessages();
+      $("#chatScroll").scrollTop = 0;
+    }
+    const download = event.target.closest("[data-download-msg]");
+    if (download) {
+      const message = visibleRoomMessages(state.room).find(item => item.id === download.dataset.downloadMsg);
+      if (message) {
+        const url = URL.createObjectURL(new Blob([message.text], { type: "text/markdown;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `회의실-${String(message.id).replace(/[^a-zA-Z0-9_-]/g, "_")}.md`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    }
     const button = event.target.closest("[data-recover-msg]");
     if (button) recoverFailedMessage(button.dataset.recoverMsg);
+    const reply = event.target.closest("[data-reply-source]");
+    if (reply) jumpToReplySource(reply.dataset.replySource);
   });
   $("#chatLatestBtn").addEventListener("click", () => scrollChatToBottom(true));
+  $("#threadClose").addEventListener("click", () => {
+    state.threadId = "";
+    renderMessages();
+  });
 
   $("#mentionFilter").addEventListener("click", () => {
     setMentionFilter(!state.mentionOnly);
     renderMessages();
+    if ($("#chatSearchInput").value.trim()) {
+      $("#chatScroll").scrollTop = 0;
+      updateChatFade();
+    }
+    else scrollChatToBottom();
+  });
+
+  const closeSearch = () => {
+    setChatSearch(false, true);
+    renderMessages();
     scrollChatToBottom();
+  };
+  $("#chatSearchBtn").addEventListener("click", () => {
+    if ($("#chatSearch").hidden) setChatSearch(true);
+    else closeSearch();
+  });
+  $("#chatSearchClose").addEventListener("click", closeSearch);
+  const searchInput = $("#chatSearchInput");
+  searchInput.addEventListener("input", () => {
+    renderMessages();
+    $("#chatScroll").scrollTop = 0;
+    updateChatFade();
+  });
+  searchInput.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing) return;
+    event.preventDefault();
+    closeSearch();
   });
 
   $("#fileInput").addEventListener("change", (e) => {
@@ -1916,7 +2170,7 @@ function bindEvents() {
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && state.view === "meeting") scrollChatToBottom();
+    if (document.visibilityState === "visible" && state.view === "meeting") updateChatFade();
   });
 }
 
@@ -1953,7 +2207,7 @@ function init() {
   renderRoomTabs();
   renderRoomStatus();
   renderMessages();
-  setAuthor(state.author === "me" ? "me" : state.author);
+  setAuthor("me");
   restoreDraft();
   renderModeBadge();
   bindEvents();
@@ -1977,7 +2231,7 @@ function init() {
   // 테스트·디버그용 (앱 동작에는 영향 없음)
   window.AIOffice = {
     state, showView, setTab, switchRoom, sendMessage, drawLotto, renderMemos,
-    renderMessages, openSettings, parseConfigText, initFirebase, teardownFirebase,
+    renderMessages, subscribeRoom, openSettings, parseConfigText, initFirebase, teardownFirebase,
     maybeAiReply, callWorker, detectAiTargets, normalizeWorkerUrl, workerConfig, workerReady
   };
 }
