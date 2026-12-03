@@ -537,7 +537,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.18"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.19"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
@@ -606,4 +606,22 @@ test("기기에 뮤즈1·2 이름이 뒤바뀌어 저장돼도 표시와 호출 
     assert.equal(displayed, label);
     assert.deepEqual(Array.from(h.api.parseMentions("@" + displayed)), [id]);
   }
+});
+
+test("AI 기기 시계가 앞서도 나중에 서버에 도착한 내 글이 아래에 온다", async () => {
+  const h = app();
+  const { listeners } = firestore(h);
+  h.api.state.fb.projectId = "office";
+  h.c.AbortSignal = AbortSignal;
+  h.c.fetch = async (_url, request) => ({
+    ok: true, json: async () => JSON.parse(request.body).documents.map(name => ({
+      found: { name, createTime: new Date(1000).toISOString() }
+    }))
+  });
+  h.api.subscribeRoom();
+  await listeners[0].next({ docs: [
+    { id: "ai", data: () => ({ senderId: "claude", createdAt: 4000, text: "먼저 도착" }) },
+    ...snapshot("me-last", 2000).docs
+  ] });
+  assert.deepEqual(Array.from(h.api.state.messages.great, m => m.id), ["ai", "me-last"]);
 });
