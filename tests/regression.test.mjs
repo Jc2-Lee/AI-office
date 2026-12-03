@@ -33,7 +33,7 @@ function app() {
       maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
       saveDraft, addComposerText, messagesForRoom, recoverFailedMessage,
       renderMessages, changeRoomHistory, trackCall, renderCallWaits, retryFailedMessage, parseMentions,
-      agentSetupPrompt, updateAgentSetup };
+      agentSetupPrompt, updateAgentSetup, agentStatus };
     renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
       renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
       showView = toast = setAiTyping = () => {};
@@ -85,7 +85,9 @@ test("전체 호출은 피클들과 뮤즈를 포함한 등록 멤버 ID를 멘�
   assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈10")), ["muse10"]);
   assert.deepEqual(Array.from(h.api.parseMentions("@보리")), ["subphone"]);
   h.c.window.AI_OFFICE_DATA.members.find(member => member.id === "muse").name = "기존 별명";
-  assert.ok(h.api.parseMentions("@뮤즈1").includes("muse"));
+  assert.ok(h.api.parseMentions("@뮤즈2").includes("muse"));
+  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈1")), ["muse1"]);
+  assert.ok(!h.api.parseMentions("@뮤즈1").includes("muse"));
 });
 
 test("계정별 연결 확인은 자기 ID와 확인글이 함께 일치해야 한다", () => {
@@ -102,6 +104,21 @@ test("계정별 연결 확인은 자기 ID와 확인글이 함께 일치해야 �
   h.api.state.messages.great.push({ senderId: "muse10", text: `회의실 연결 확인 ${challenge}` });
   h.api.updateAgentSetup();
   assert.match(h.element("#agentSetupStatus").textContent, /확인글 수신/);
+});
+
+test("AI 현황은 샘플과 실패 메시지를 실제 수신 기록으로 표시하지 않는다", () => {
+  const h = app();
+  const member = h.c.window.AI_OFFICE_DATA.members.find(member => member.id === "muse1");
+  h.api.state.fb.status = "live";
+  h.api.state.messages.great = [
+    { senderId: "muse1", text: "샘플", createdAt: 1, seed: true },
+    { senderId: "muse1", text: "실패", createdAt: 2, failed: true }
+  ];
+  assert.equal(h.api.agentStatus(member).label, "확인 전");
+  h.api.state.messages.great.push({ senderId: "muse1", text: "회의실 연결 확인 test", createdAt: Date.now() });
+  assert.equal(h.api.agentStatus(member).label, "확인글 수신");
+  h.api.state.fb.status = "local";
+  assert.equal(h.api.agentStatus(member).label, "확인 전");
 });
 
 test("호출 대기는 모델별 기준으로 계산하고 같은 호출의 답변으로만 완료한다", () => {
@@ -447,7 +464,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.10"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.12"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
