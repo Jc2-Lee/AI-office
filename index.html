@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="64x64" href="./assets/icons/favicon-64.png" />
 <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
 <link rel="preload" href="./assets/fonts/Pretendard-Regular.woff" as="font" type="font/woff" crossorigin />
-<link rel="stylesheet" href="./styles.css?v=1.7.3" />
+<link rel="stylesheet" href="./styles.css?v=1.7.4" />
 </head>
 <body>
 <div class="app" id="app">
@@ -153,6 +153,13 @@
   <div class="sheet-body">
     <p class="cfg-help" id="agentStatusSummary"></p>
     <div id="agentStatusList"></div>
+    <details><summary>새 AI 직접 등록</summary>
+      <label for="directoryAgentId">회의실 ID (senderId)</label>
+      <input class="cfg-input" id="directoryAgentId" maxlength="40" placeholder="예: gemini">
+      <label for="directoryAgentName">표시 이름</label>
+      <input class="cfg-input" id="directoryAgentName" maxlength="60" placeholder="예: 제미나이">
+      <button class="btn btn-ghost" id="addDirectoryAgent" type="button">AI 등록</button>
+    </details>
     <div class="cfg-actions">
       <button class="btn btn-primary" id="agentStatusConnect" type="button">계정 연결</button>
       <button class="btn btn-ghost" id="agentStatusSettings" type="button">연결 설정</button>
@@ -243,8 +250,8 @@
 
 <input type="file" id="fileInput" accept="image/*,.pdf,.txt,.md,.xlsx,.csv" hidden />
 
-<script src="./data.js?v=1.7.3"></script>
-<script src="./firebase-config.js?v=1.7.3"></script>
-<script type="module" src="./app.js?v=1.7.3"></script>
+<script src="./data.js?v=1.7.4"></script>
+<script src="./firebase-config.js?v=1.7.4"></script>
+<script type="module" src="./app.js?v=1.7.4"></script>
 </body>
 </html>

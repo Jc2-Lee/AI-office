@@ -33,7 +33,7 @@ function app() {
       maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
       saveDraft, addComposerText, messagesForRoom, recoverFailedMessage,
       renderMessages, changeRoomHistory, waitLabel, callMarkup, renderCallWaits, retryFailedMessage, parseMentions,
-      nextMuseSlot, showInvitation, agentSetupPrompt, updateAgentSetup, agentStatus, visibleRoomMessages,
+      discoverAgents, applyAgentDirectory, mentionName, nextMuseSlot, showInvitation, agentSetupPrompt, updateAgentSetup, agentStatus, visibleRoomMessages,
       subscribeSharedHistory, updateSharedHistory };
     renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
       renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
@@ -592,7 +592,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.7.3"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.7.4"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
@@ -717,4 +717,36 @@ test("첫머리 이름은 직접 호출하고 본문 언급은 조용히 둔다"
     ["오늘 GPT 의견 요약해 줘", []], ["뮤즈3 @GPT 확인해 줘", ["gpt"]],
     ["뮤즈30 확인해 줘", []], ["나 오늘 바빠", []]
   ]) assert.deepEqual(Array.from(h.api.parseMentions(text)), expected, text);
+});
+
+test("새 AI의 첫 글을 공유 목록에 한 번 등록하고 다른 기기에서 개별·전체 호출한다", async () => {
+  const a = app(), b = app();
+  const { fs } = firestore(a);
+  let registry = {}, writes = 0;
+  fs.runTransaction = async (_db, run) => run({
+    get: async () => ({ data: () => registry }),
+    set: (_ref, data) => { registry = data; writes++; }
+  });
+  a.api.state.historyReady = true;
+  const rows = [
+    { senderId: "gemini-pro", senderName: "제미나이" },
+    { senderId: "gemini-pro", senderName: "제미나이" },
+    { senderId: "me", senderName: "나" }, { senderId: "unknown" }
+  ];
+  a.api.discoverAgents(rows);
+  a.api.discoverAgents(rows);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes, 1);
+  assert.equal(registry._agentDirectory.length, 1);
+  for (const h of [a,b]) {
+    h.api.applyAgentDirectory(registry._agentDirectory);
+    h.api.applyAgentDirectory(registry._agentDirectory);
+    assert.deepEqual(Array.from(h.api.parseMentions("제미나이 답해 줘")), ["gemini-pro"]);
+    assert.deepEqual(Array.from(h.api.parseMentions("@[gemini-pro] 확인")), ["gemini-pro"]);
+    assert.equal(h.api.parseMentions("@전원").filter(id => id === "gemini-pro").length, 1);
+    h.api.applyAgentDirectory([{ id: "codex", name: "Codex" }]);
+    assert.deepEqual(Array.from(h.api.parseMentions("@codex")), ["gpt"]);
+    const codex = h.c.window.AI_OFFICE_DATA.members.find(m => m.id === "codex");
+    assert.equal(h.api.mentionName(codex), "[codex]");
+  }
 });
