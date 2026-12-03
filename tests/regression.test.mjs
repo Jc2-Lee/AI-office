@@ -537,7 +537,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.17"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.18"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
@@ -590,4 +590,20 @@ test("같은 ID의 서버 글과 기기 실패 기록은 한 번만 보이고 �
   const rows = h.api.messagesForRoom("great");
   assert.equal(rows.length, 2);
   assert.equal(rows[0].failed, undefined);
+});
+
+test("기기에 뮤즈1·2 이름이 뒤바뀌어 저장돼도 표시와 호출 대상은 계정 번호를 따른다", () => {
+  const h = app();
+  vm.runInContext(`
+    state.profiles.muse = { name: "뮤즈1" };
+    state.profiles.muse1 = { name: "뮤즈2" };
+    memberById("muse").name = "뮤즈1";
+    memberById("muse1").name = "뮤즈2";
+  `, h.c);
+  for (const [id, label] of [["muse1", "뮤즈1"], ["muse", "뮤즈2"], ["muse10", "뮤즈10"]]) {
+    h.c.testMemberId = id;
+    const displayed = vm.runInContext("profileOf(testMemberId).name", h.c);
+    assert.equal(displayed, label);
+    assert.deepEqual(Array.from(h.api.parseMentions("@" + displayed)), [id]);
+  }
 });
