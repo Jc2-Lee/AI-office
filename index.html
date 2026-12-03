@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="64x64" href="./assets/icons/favicon-64.png" />
 <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
 <link rel="preload" href="./assets/fonts/Pretendard-Regular.woff" as="font" type="font/woff" crossorigin />
-<link rel="stylesheet" href="./styles.css?v=1.6.20" />
+<link rel="stylesheet" href="./styles.css?v=1.6.21" />
 </head>
 <body>
 <div class="app" id="app">
@@ -80,7 +80,6 @@
           <button type="button" id="chatDeleteSelected" disabled>선택 삭제</button>
           <button type="button" id="chatSelectionCancel">취소</button>
         </div>
-        <div class="call-waits" id="callWaits" aria-label="AI 호출 대기" hidden></div>
         <div class="chat-scroll" id="chatScroll">
           <div class="chat-list" id="chatList"></div>
         </div>
@@ -88,6 +87,7 @@
           <button class="chat-latest-btn" id="chatLatestBtn" type="button" hidden>↓ 최신 메시지</button>
           <div class="ai-typing" id="aiTyping" role="status" hidden><i></i><span id="aiTypingText">답변 작성 중…</span></div>
           <div class="mention-pop" id="mentionPop" hidden></div>
+          <div class="call-guide"><span>예상 확인 · GPT·Claude 1분 / 피클 5분 / 뮤즈 10분</span><label><input id="urgentCall" type="checkbox">급함</label></div>
           <div class="composer" id="composer">
             <select id="taskMode" aria-label="메시지 종류">
               <option value="">대화</option>
@@ -215,8 +215,8 @@
 
 <input type="file" id="fileInput" accept="image/*,.pdf,.txt,.md,.xlsx,.csv" hidden />
 
-<script src="./data.js?v=1.6.20"></script>
-<script src="./firebase-config.js?v=1.6.20"></script>
-<script type="module" src="./app.js?v=1.6.20"></script>
+<script src="./data.js?v=1.6.21"></script>
+<script src="./firebase-config.js?v=1.6.21"></script>
+<script type="module" src="./app.js?v=1.6.21"></script>
 </body>
 </html>

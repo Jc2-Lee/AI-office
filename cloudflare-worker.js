@@ -64,7 +64,7 @@ function systemPrompt(target, roomName) {
     "",
     "답변 규칙:",
     "- 항상 한국어 존댓말. 재찬님을 '재찬님'이라고 부른다.",
-    "- 인사·자기소개·머리말 없이 바로 본론. 보통 2~5문장, 필요하면 짧은 목록(- ) 한두 개.",
+    "- 인사·자기소개·머리말 없이 첫 줄에 결론·결정사항. 답변은 3~4줄로 정리한다.",
     "- 실무에 바로 쓸 수 있는 내용으로. 모르는 것은 모른다고 말하고 추측을 사실처럼 단정하지 않는다.",
     "- 마크다운 제목(#)이나 표는 쓰지 않는다. 이모지는 꼭 필요할 때만 1개 이하.",
     `- 너는 '${AI_LABEL[target]}'이며, 다른 팀원(피클·피클1·피클2·피클3·뮤즈)의 말을 대신하지 않는다.`,
@@ -290,7 +290,13 @@ async function handleChat(request, env, origin) {
 
   const roomName = clip(body && body.roomName, 40);
   const prompt = buildPrompt(normalizeMessages(body && body.messages), userText);
-  const wanted = target === "both" ? ["gpt", "claude"] : [target];
+  const tokens = Array.from(userText.matchAll(/@([가-힣A-Za-z0-9_]+)/g), match => match[1].toLowerCase());
+  const all = tokens.some(token => ["all", "전원", "모두"].includes(token)) ||
+    (!tokens.length && /^\s*(?:all|모두|전원)(?=[\s!?.,~]|$)/i.test(userText));
+  const aliases = { gpt: ["gpt", "chatgpt", "codex", "지피티", "쥐피티", "챗지피티", "코덱스"], claude: ["claude", "클로드"] };
+  const wanted = (target === "both" ? ["gpt", "claude"] : [target]).filter(id =>
+    all || tokens.some(token => aliases[id].includes(token)));
+  if (!wanted.length) return jsonResponse({ ok: true, replies: [], errors: [] }, 200, origin);
 
   const jobs = wanted.map(name => {
     if (name === "gpt") {

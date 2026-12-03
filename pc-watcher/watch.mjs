@@ -82,23 +82,19 @@ function commandExists(cmdLine) {
 
 function detectTargets(text, strict = false) {
   const s = String(text || "");
-  if (strict) {
-    // 피클들의 글: 긴 보고서 속 "Claude가 말한…" 같은 언급과 구분하려고 "@이름"으로 부를 때만 호출
-    if (/@\s*(?:all|모두|전원)(?![A-Za-z0-9가-힣])/i.test(s)) return ["claude", "gpt"];
-    const out = [];
-    if (/@\s*(?:gpt|chatgpt|codex|지피티|코덱스)(?![A-Za-z0-9])/i.test(s)) out.push("gpt");
-    if (/@\s*(?:claude|클로드)(?![A-Za-z0-9])/i.test(s)) out.push("claude");
-    return out;
-  }
-  if (ALL.test(s)) return ["claude", "gpt"];
-  return Object.keys(BOT).filter(k => BOT[k].pattern.test(s));
+  const tokens = Array.from(s.matchAll(/@([가-힣A-Za-z0-9_]+)/g), match => match[1].toLowerCase());
+  if (tokens.some(token => ["all", "전원", "모두"].includes(token)) || (!tokens.length && !strict && ALL.test(s))) return ["claude", "gpt"];
+  const ids = [];
+  if (tokens.some(token => ["gpt", "chatgpt", "codex", "지피티", "쥐피티", "챗지피티", "코덱스"].includes(token))) ids.push("gpt");
+  if (tokens.some(token => ["claude", "클로드"].includes(token))) ids.push("claude");
+  return ids;
 }
 
 // 누가 부르면 답하나: 재찬님(me), 프로젝트 Claude가 올린 재찬님 지시(relay 표시), 피클들(@이름으로 부를 때)
 const PICKLES = (process.env.PICKLE_IDS || "pickle,subphone,sub2,sub3").split(",").map(s => s.trim()).filter(Boolean);
 function callTargets(msg) {
   if (msg.senderId === "me" || msg.relay) return detectTargets(msg.text);
-  if (PICKLES.includes(msg.senderId)) return detectTargets(msg.text, true);
+  if (!msg.replyToId && PICKLES.includes(msg.senderId)) return detectTargets(msg.text, true);
   return [];
 }
 
@@ -132,6 +128,7 @@ async function listMessages(room, size = FULL_SIZE) {
       senderName: val(f.senderName) || "",
       text: val(f.text) || "",
       replyToId: val(f.replyToId) || "",
+      urgent: val(f.urgent) === true,
       relay: val(f.relay) === true,
       at: t
     };
@@ -195,7 +192,7 @@ function buildPrompt(botKey, room, history, msg) {
     "",
     "답변 규칙:",
     "- 한국어, 편한 존댓말. 재찬님을 '재찬님'이라고 부른다.",
-    "- 인사·자기소개 없이 결론부터. 필요한 만큼만 길게, 짧은 목록(- )은 써도 된다.",
+    "- 인사·자기소개 없이 결론부터. 첫 줄에 결론·결정사항을 쓰고 일반 대화는 3~4줄로 끝낸다.",
     "- 모르는 것은 모른다고 말하고 추측을 사실처럼 단정하지 않는다.",
     msg.text.trimStart().startsWith("/작업")
       ? "- 문서 제작 요청이다. 제안만 하지 말고 요청한 문서의 완성된 Markdown 본문을 출력한다. 제목과 표를 써도 된다. 본문은 PC의 result.md 파일로 저장된다."
@@ -361,6 +358,11 @@ async function tick() {
     let list;
     try {
       const recent = await listMessages(room, POLL_SIZE);
+      if (!DRY) {
+        const at = Date.now();
+        const checks = Object.fromEntries(bots.map(id => [`_check_${room}_${id}`, { at, seconds: INTERVAL / 1000 }]));
+        try { await patchOffice("dashboard", checks, false); } catch (err) { log(`확인 시각 공유 실패: ${err.message}`); }
+      }
       const pending = recent.some(msg => msg.at >= cutoff &&
         callTargets(msg).some(bot => bots.includes(bot) && !state.answered[`${room}/${msg.id}/${bot}`]));
       if (!pending) continue;
@@ -374,7 +376,7 @@ async function tick() {
       else log(`✖ [${room}] ${e.message}`);
       continue;
     }
-    for (const msg of list) {
+    for (const msg of [...list].sort((a, b) => Number(!!b.urgent) - Number(!!a.urgent))) {
       if (msg.at < cutoff) continue;
       await Promise.all(callTargets(msg).map(bot => answerMessage(room, msg, bot, list)));
       if (Date.now() < pauseUntil) return;
@@ -449,13 +451,13 @@ async function getOfficeFields(doc) {
   for (const [k, v] of Object.entries(d.fields || {})) out[k] = val(v);
   return out;
 }
-async function patchOffice(doc, updates) {
+async function patchOffice(doc, updates, stamp = true) {
   const keys = Object.keys(updates);
   const fields = {};
   for (const k of keys) fields[k] = { stringValue: JSON.stringify(updates[k]) };
-  fields._updatedBy = { stringValue: "PC 감시기" };
-  fields._updatedAt = { timestampValue: new Date().toISOString() };
-  const mask = keys.concat(["_updatedBy", "_updatedAt"]).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join("&");
+  if (stamp) fields._updatedBy = { stringValue: "PC 감시기" };
+  if (stamp) fields._updatedAt = { timestampValue: new Date().toISOString() };
+  const mask = Object.keys(fields).map(k => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join("&");
   const res = await fetch(`${BASE}/office/${doc}?${mask}`, {
     method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fields })
   });
