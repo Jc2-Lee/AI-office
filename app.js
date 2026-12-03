@@ -395,6 +395,24 @@ function messageTimestamp(value) {
   return Number.isFinite(at) && at > 0 ? at : 0;
 }
 
+async function readArrivalTimes(project, room, ids) {
+  const base = `projects/${project}/databases/(default)/documents`;
+  const prefix = `${base}/rooms/${room}/messages/`;
+  const times = new Map();
+  for (let i = 0; i < ids.length; i += 100) {
+    const response = await fetch(`https://firestore.googleapis.com/v1/${base}:batchGet`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ documents: ids.slice(i, i + 100).map(id => prefix + id), mask: { fieldPaths: ["senderId"] } }),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    for (const { found } of await response.json()) {
+      if (found?.name.startsWith(prefix)) times.set(found.name.slice(prefix.length), Date.parse(found.createTime));
+    }
+  }
+  return times;
+}
+
 function subscribeRoom() {
   const db = state.fb.db;
   if (!db) return;
@@ -408,13 +426,25 @@ function subscribeRoom() {
   const col = fs.collection(db, "rooms", roomId, "messages");
   const q = fs.query(col, fs.orderBy("createdAt", "desc"), fs.limit(300));
   let first = true;
+  let revision = 0;
+  const arrivalTimes = new Map();
   try {
-  state.fb.unsub = fs.onSnapshot(q, snap => {
+  state.fb.unsub = fs.onSnapshot(q, async snap => {
+    const version = ++revision;
+    const missing = state.fb.projectId && snap.docs.filter(doc => !arrivalTimes.has(doc.id) &&
+      !doc.metadata?.hasPendingWrites && doc.data()?.senderId !== "me").map(doc => doc.id);
+    if (missing?.length) {
+      try {
+        const times = await readArrivalTimes(state.fb.projectId, roomId, missing);
+        for (const [id, at] of times) arrivalTimes.set(id, at);
+      } catch (err) { console.warn("[AI Office] 서버 수신 시각 조회 실패:", err); }
+    }
+    if (version !== revision) return;
     if (state.fb.db !== db || state.fb.roomSubscription !== subscription) return;
     const list = snap.docs.map(doc => {
       const d = doc.data({ serverTimestamps: "estimate" }) || {};
       const clientTime = messageTimestamp(d.clientCreatedAt);
-      const ts = messageTimestamp(d.createdAt) || clientTime;
+      const ts = arrivalTimes.get(doc.id) || messageTimestamp(d.createdAt) || clientTime;
       return {
         id: doc.id,
         senderId: d.senderId || "unknown",
