@@ -324,24 +324,24 @@ function updateInviteRegistry(db, registry) {
   }
 }
 
-function museNoteKey(id) {
+function accountNoteKey(id) {
   return "aiOffice.museNote.v1." + (state.fb.projectId || "jaechans-ai-office") + "." + id;
 }
 
-function openMuseAccount(id = "") {
-  const form = $("#museAccountForm");
+function openAccountEditor(id = "") {
+  const form = $("#aiAccountForm");
   form.dataset.memberId = id;
-  const note = id ? store.get(museNoteKey(id), {}) : {};
-  $("#museNickname").value = note.nickname || "";
-  $("#museLoginEmail").value = note.email || "";
-  $("#museAccountTitle").textContent = id ? agentDisplayName(memberById(id)) + " 계정 정보" : "새 뮤즈 등록";
-  $("#museAccountSave").textContent = id ? "저장" : "초대 발급";
-  openSheet("#museAccountSheet");
+  const note = id ? store.get(accountNoteKey(id), {}) : {};
+  $("#aiNickname").value = note.nickname || "";
+  $("#aiLoginEmail").value = note.email || "";
+  $("#aiAccountTitle").textContent = id ? agentDisplayName(memberById(id)) + " 계정 정보" : "새 뮤즈 등록";
+  $("#aiAccountSave").textContent = id ? "저장" : "초대 발급";
+  openSheet("#aiAccountSheet");
 }
 
-function saveMuseNote(id, note) {
+function saveAccountNote(id, note) {
   try {
-    const key = museNoteKey(id);
+    const key = accountNoteKey(id);
     if (note.nickname || note.email) localStorage.setItem(key, JSON.stringify(note));
     else localStorage.removeItem(key);
     return true;
@@ -352,7 +352,7 @@ function saveMuseNote(id, note) {
 }
 
 async function issueMuseInvite(note) {
-  const button = $("#museAccountSave");
+  const button = $("#aiAccountSave");
   if (!state.fb.db || state.fb.status !== "live") return toast("실시간 회의실에 연결한 뒤 초대해 주세요.");
   if (button.disabled) return;
   button.disabled = true;
@@ -369,7 +369,7 @@ async function issueMuseInvite(note) {
       return slot;
     });
     if (state.fb.db === db) {
-      saveMuseNote(id, note);
+      saveAccountNote(id, note);
       showInvitation(id, { room, code });
     }
   } catch (e) { toast("초대 발급 실패 · " + e.message); }
@@ -2276,9 +2276,9 @@ function renderAgentStatus() {
         const status = agentStatus(member);
         const lastCheck = state.pollChecks?.[`_check_${state.room}_${member.id}`]?.at;
         if (Number.isFinite(lastCheck)) status.detail += " · 이 방 마지막 확인 " + fmtTime(lastCheck);
-        const note = member.service === "Meta Muse" ? store.get(museNoteKey(member.id), {}) : {};
+        const note = store.get(accountNoteKey(member.id), {});
         const label = group.title === "피클" ? member.fullName : agentDisplayName(member);
-        return `<div class="agent-status-row"><div><strong>${esc(label)}${note.nickname ? " · " + esc(note.nickname) : ""}</strong>${note.email ? `<small>${esc(note.email)}</small>` : ""}<small>${esc(status.detail)}</small>${member.service === "Meta Muse" ? `<button class="message-action" type="button" data-edit-muse="${esc(member.id)}">계정 정보</button>` : ""}${museInvites[member.id] ? `<button class="message-action" type="button" data-reopen-invite="${esc(member.id)}">초대 다시 보기</button>` : ""}</div>
+        return `<div class="agent-status-row"><div><strong>${esc(label)}${note.nickname ? " · " + esc(note.nickname) : ""}</strong>${note.email ? `<small>${esc(note.email)}</small>` : ""}<small>${esc(status.detail)}</small><button class="message-action" type="button" data-edit-account="${esc(member.id)}">${note.nickname || note.email ? "계정 정보 수정" : "계정 정보 입력"}</button>${museInvites[member.id] ? `<button class="message-action" type="button" data-reopen-invite="${esc(member.id)}">초대 다시 보기</button>` : ""}</div>
           <span class="agent-status-label ${status.label === "확인 전" ? "" : "received"}">${status.label}</span></div>`;
       }).join("")}
     </section>`).join("");
@@ -2667,17 +2667,17 @@ function bindEvents() {
   });
   $("#compactBtn").addEventListener("click", () => applyCompact(!state.compact));
   $("#inviteCopyBtn").addEventListener("click", openInvites);
-  $("#newMuseInvite").addEventListener("click", () => openMuseAccount());
-  $("#museAccountForm").addEventListener("submit", event => {
+  $("#newMuseInvite").addEventListener("click", () => openAccountEditor());
+  $("#aiAccountForm").addEventListener("submit", event => {
     event.preventDefault();
     const id = event.currentTarget.dataset.memberId;
-    const note = { nickname: $("#museNickname").value.trim(), email: $("#museLoginEmail").value.trim() };
+    const note = { nickname: $("#aiNickname").value.trim(), email: $("#aiLoginEmail").value.trim() };
     if (!id) { void issueMuseInvite(note); return; }
-    if (saveMuseNote(id, note)) openAgentStatus();
+    if (saveAccountNote(id, note)) openAgentStatus();
   });
   $("#agentStatusList").addEventListener("click", event => {
-    const edit = event.target.closest("[data-edit-muse]");
-    if (edit) { openMuseAccount(edit.dataset.editMuse); return; }
+    const edit = event.target.closest("[data-edit-account]");
+    if (edit) { openAccountEditor(edit.dataset.editAccount); return; }
     const id = event.target.closest("[data-reopen-invite]")?.dataset.reopenInvite;
     if (id && museInvites[id]) showInvitation(id, museInvites[id]);
   });
