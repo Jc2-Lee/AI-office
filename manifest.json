@@ -1,7 +1,7 @@
 {
   "name": "디지털노마드 AI 오피스",
   "short_name": "디지털노마드",
-  "description": "디지털노마드 AI 오피스 — 재찬님 전용, 피클·서브폰·Claude·GPT·뮤즈와 지시와 보고를 주고받는 모바일 앱",
+  "description": "디지털노마드 AI 오피스 — 재찬님 전용, 피클·피클1·피클2·피클3·Claude·GPT·뮤즈와 지시와 보고를 주고받는 모바일 앱",
   "id": "./",
   "start_url": "./index.html",
   "scope": "./",

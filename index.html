@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="64x64" href="./assets/icons/favicon-64.png" />
 <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
 <link rel="preload" href="./assets/fonts/Pretendard-Regular.woff" as="font" type="font/woff" crossorigin />
-<link rel="stylesheet" href="./styles.css?v=1.6.19" />
+<link rel="stylesheet" href="./styles.css?v=1.6.20" />
 </head>
 <body>
 <div class="app" id="app">
@@ -162,6 +162,9 @@
   <div class="sheet-grip"></div>
   <div class="sheet-head"><h3 id="agentSetupTitle">에이전트 계정 연결</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
   <div class="sheet-body">
+    <label for="newPickleId">새 피클 ID</label>
+    <input class="cfg-input" id="newPickleId" maxlength="32" placeholder="예: jchan04" />
+    <button class="btn btn-ghost" id="addPickle" type="button">피클 계정 추가</button>
     <label for="agentSetupSelect">연결할 계정</label>
     <select class="cfg-input" id="agentSetupSelect"></select>
     <p class="cfg-help" id="agentSetupStatus" role="status"></p>
@@ -212,8 +215,8 @@
 
 <input type="file" id="fileInput" accept="image/*,.pdf,.txt,.md,.xlsx,.csv" hidden />
 
-<script src="./data.js?v=1.6.19"></script>
-<script src="./firebase-config.js?v=1.6.19"></script>
-<script type="module" src="./app.js?v=1.6.19"></script>
+<script src="./data.js?v=1.6.20"></script>
+<script src="./firebase-config.js?v=1.6.20"></script>
+<script type="module" src="./app.js?v=1.6.20"></script>
 </body>
 </html>

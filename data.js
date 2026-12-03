@@ -15,7 +15,7 @@ window.AI_OFFICE_DATA = {
       status: "online", room: "great", lastSeen: "지금"
     },
     {
-      id: "pickle", name: "피클", fullName: "피클", badge: "메인 AI",
+      id: "pickle", name: "피클", fullName: "피클 (jc2crop)", pickleId: "jc2crop", aliases: ["jc2crop"], badge: "메인 AI",
       avatarText: "ㅍ", avatarKind: "text", color: "pickle",
       role: "메인 AI 비서 · 정보성 글 담당",
       detail: "소스 리스트 운영, 매일 아침 브리핑, 실적 보고. 노션·드라이브·메일을 오갑니다.",
@@ -23,7 +23,7 @@ window.AI_OFFICE_DATA = {
       status: "online", room: "great", lastSeen: "2분 전"
     },
     {
-      id: "subphone", name: "서브폰", fullName: "서브폰", badge: "스레드 전담",
+      id: "subphone", name: "피클1", fullName: "피클1 (jchan01)", pickleId: "jchan01", aliases: ["jchan01", "서브폰", "보리"], badge: "스레드 전담",
       avatarText: "📱", avatarKind: "emoji", color: "subphone",
       role: "@leejaechan6 스레드 전담",
       detail: "쓰레드·인스타 채널 관리, 무료응모 댓글, 특가 정보글 발행을 맡습니다.",
@@ -47,7 +47,7 @@ window.AI_OFFICE_DATA = {
       status: "online", room: "command", lastSeen: "15분 전"
     },
     {
-      id: "sub2", name: "두부", fullName: "두부 (서브2)", badge: "서브2",
+      id: "sub2", name: "피클2", fullName: "피클2 (jchan02)", pickleId: "jchan02", aliases: ["jchan02", "두부"], badge: "서브2",
       avatarText: "📱", avatarKind: "emoji", color: "subphone",
       role: "@jchan02 담당 비서",
       detail: "영상 분석·원가 점검, 출품·판매에서 실제로 걸리는 조건을 챙깁니다.",
@@ -55,9 +55,9 @@ window.AI_OFFICE_DATA = {
       status: "away", room: "great", lastSeen: ""
     },
     {
-      id: "sub3", name: "나나", fullName: "나나 (서브3)", badge: "서브3",
+      id: "sub3", name: "피클3", fullName: "피클3 (jchan03)", pickleId: "jchan03", aliases: ["jchan03", "나나"], badge: "서브3",
       avatarText: "📱", avatarKind: "emoji", color: "muse",
-      role: "@jchan_03 담당 비서",
+      role: "@jchan03 담당 비서",
       detail: "유튜브 @homebodylab_kr 지표 수집(05:25), 무료응모 분산 지원(14:00), 안건 취합.",
       channels: ["유튜브", "응모"],
       status: "away", room: "great", lastSeen: ""
@@ -124,7 +124,7 @@ window.AI_OFFICE_DATA = {
       id: "nomad", group: "프로젝트", icon: "🏢", title: "디지털노마드 AI 오피스",
       sub: "실시간 AI 협업 오피스 · 모바일 PWA",
       status: "가동중", tone: "good",
-      facts: [["버전", "v1.0 · Firebase 실시간"], ["멤버", "나 · 피클 · 서브폰 · Claude · GPT · 뮤즈"], ["방", "대회의실 · 지휘실 · 라운지"]],
+      facts: [["버전", "v1.0 · Firebase 실시간"], ["멤버", "나 · 피클 · 피클1 · 피클2 · 피클3 · Claude · GPT · 뮤즈"], ["방", "대회의실 · 지휘실 · 라운지"]],
       note: "폰 홈화면에 추가하면 앱처럼 열립니다"
     },
     {
@@ -209,7 +209,7 @@ window.AI_OFFICE_DATA = {
     { id: "claude", name: "Claude", icon: "✳", sub: "5시간 세션", type: "ai", used: 41, unit: "%", note: "장문 기획서·검토는 오전에 몰아 쓰기", tone: "claude" },
     { id: "gpt", name: "GPT", icon: "✦", sub: "Plus · 3시간당 80메시지", type: "ai", used: 55, unit: "%", note: "이미지·스크립트 작업 남은 45%", tone: "gpt" },
     { id: "muse", name: "뮤즈", icon: "🎵", sub: "월 크레딧", type: "ai", used: 40, unit: "%", note: "120 / 300 크레딧 사용", tone: "muse" },
-    { id: "subphone", name: "서브폰", icon: "📱", sub: "인스타 댓글", type: "ai", used: 78, unit: "%", note: "11-24 댓글 제한 이력 — 10건마다 휴식", tone: "subphone" }
+    { id: "subphone", name: "피클1", icon: "📱", sub: "인스타 댓글", type: "ai", used: 78, unit: "%", note: "11-24 댓글 제한 이력 — 10건마다 휴식", tone: "subphone" }
   ],
 
   channels: [
@@ -243,9 +243,6 @@ const externalAccounts = window.AI_OFFICE_DATA.members;
 for (const member of externalAccounts) {
   if (["pickle", "subphone", "sub2", "sub3"].includes(member.id)) member.service = "피클";
 }
-Object.assign(externalAccounts.find(member => member.id === "subphone"), {
-  name: "보리", fullName: "보리 (서브1)", aliases: ["서브폰", "보리"]
-});
 Object.assign(externalAccounts.find(member => member.id === "muse"), {
   name: "뮤즈2", accountNumber: 2, fullName: "뮤즈 계정 2", aliases: ["뮤즈", "뮤즈2", "muse2"], service: "Meta Muse",
   badge: "Meta Muse", role: "Meta Muse 계정 2", detail: "먼저 연결한 계정입니다.",
