@@ -159,6 +159,7 @@ function profileOf(id) {
   const base = memberById(id);
   if (!base) return null;
   const p = Object.assign({}, base, state.profiles[id] || {});
+  if (base.service === "Meta Muse") p.name = agentDisplayName(base);
   // 실시간 모드: 방에 마지막으로 글 쓴 시각으로 상태를 계산합니다.
   const pr = state.presence && state.presence[id];
   if (pr) Object.assign(p, presenceOf(pr.at), { room: pr.room });
@@ -256,7 +257,10 @@ function parseMentions(text) {
   });
   String(text || "").replace(/@([가-힣A-Za-z0-9]+)/g, (_match, name) => {
     const token = name.toLowerCase();
-    const member = DATA.members.find(member => [member.id, member.name, ...(member.aliases || [])]
+    const numberedMuse = token.match(/^(?:뮤즈|muse)([1-9]\d*)$/);
+    const member = numberedMuse
+      ? DATA.members.find(m => m.service === "Meta Muse" && m.accountNumber === Number(numberedMuse[1]))
+      : DATA.members.find(member => [member.id, member.name, ...(member.aliases || [])]
       .some(alias => alias.toLowerCase() === token));
     if (member) found.push(member.id);
   });
@@ -2256,7 +2260,7 @@ function showMentionPop(query) {
   const list = [{ id: "all", name: "전원", emoji: "📣" }].concat(
     DATA.members.filter(m => m.id !== "me").map(m => {
       const p = profileOf(m.id);
-      return { id: p.id, name: p.name, emoji: p.avatarText };
+      return { id: m.id, name: p.name, emoji: m.service === "Meta Muse" ? "🎵" : p.avatarText };
     })
   ).filter(x => !q || x.name.toLowerCase().includes(q) || x.id.toLowerCase().includes(q));
   if (!list.length) { hideMentionPop(); return; }
