@@ -22,16 +22,18 @@
  *    DRY_RUN=1                  답을 만들기만 하고 방에는 올리지 않음
  */
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync, unlinkSync, readdirSync, statSync, openSync, readSync, closeSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, unlinkSync, readdirSync, statSync, openSync, readSync, closeSync, mkdirSync, renameSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createTaskServer } from "./task-console.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROJECT = "jaechans-ai-office";
 const BASE = process.env.FIRESTORE_BASE ||
   `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
-const ROOMS = (process.env.ROOMS || "great").split(",").map(s => s.trim()).filter(Boolean);
+const ROOMS = (process.env.ROOMS || "great,command").split(",").map(s => s.trim()).filter(Boolean);
 const INTERVAL = Math.max(15, Number(process.env.INTERVAL || 60)) * 1000;
 const SINCE_MIN = Number(process.env.SINCE_MIN || 10);
 const HISTORY = Math.max(4, Number(process.env.HISTORY || 20));       // 답할 때 읽는 최근 글 수
@@ -50,7 +52,7 @@ const BOT = {
   },
   gpt: {
     name: "GPT",
-    cmd: process.env.CODEX_CMD || `codex exec --skip-git-repo-check -`,
+    cmd: process.env.CODEX_CMD || `codex exec --model gpt-6.1-sol --skip-git-repo-check -`,
     role: "대안 발굴 · 실행",
     guide: "다른 관점의 대안과 바로 실행할 수 있는 순서·체크리스트를 제시합니다.",
     pattern: /(?:^|[^A-Za-z0-9])(?:gpt|chatgpt|codex|지피티|쥐피티|챗지피티|코덱스)(?![A-Za-z0-9])/i
@@ -195,7 +197,9 @@ function buildPrompt(botKey, room, history, msg) {
     "- 한국어, 편한 존댓말. 재찬님을 '재찬님'이라고 부른다.",
     "- 인사·자기소개 없이 결론부터. 필요한 만큼만 길게, 짧은 목록(- )은 써도 된다.",
     "- 모르는 것은 모른다고 말하고 추측을 사실처럼 단정하지 않는다.",
-    "- 마크다운 제목(#)이나 표는 쓰지 않는다. 이모지는 1개 이하.",
+    msg.text.trimStart().startsWith("/작업")
+      ? "- 문서 제작 요청이다. 제안만 하지 말고 요청한 문서의 완성된 Markdown 본문을 출력한다. 제목과 표를 써도 된다. 본문은 PC의 result.md 파일로 저장된다."
+      : "- 마크다운 제목(#)이나 표는 쓰지 않는다. 이모지는 1개 이하.",
     "- 다른 팀원의 말을 대신하지 않는다. 결제·발행·삭제·메일 발송 같은 행동은 하지 않고 의견만 낸다.",
     "- 답변 본문만 출력한다(앞뒤 설명, 따옴표 없이).",
     "",
@@ -205,6 +209,51 @@ function buildPrompt(botKey, room, history, msg) {
     `[지금 답할 메시지 — ${msg.relay ? "재찬님 지시(Claude가 전달)" : (SPEAKER[msg.senderId] || msg.senderName || msg.senderId)}]`,
     msg.text
   ].join("\n");
+}
+
+function jobDirectory(room, msg, bot) {
+  const key = createHash("sha256").update(JSON.stringify([room, msg.id, bot])).digest("hex").slice(0, 24);
+  return join(HERE, "work", bot, key);
+}
+
+function saveJobFile(directory, name, content) {
+  mkdirSync(directory, { recursive: true });
+  const target = join(directory, name);
+  const temporary = target + ".tmp";
+  writeFileSync(temporary, content, "utf8");
+  renameSync(temporary, target);
+}
+
+async function generateJobReply(room, msg, bot, history) {
+  const directory = jobDirectory(room, msg, bot);
+  const output = join(directory, "result.md");
+  if (msg.senderId === "me" && msg.text.trimStart().startsWith("/실행")) {
+    if (!existsSync(join(directory, "request.json"))) {
+      saveJobFile(directory, "request.json", JSON.stringify({
+        room, messageId: msg.id, bot, text: msg.text,
+        context: history.map(message => ({ senderId: message.senderId, text: message.text }))
+      }, null, 2));
+      saveJobFile(directory, "status.json", JSON.stringify({ status: "awaiting_approval" }));
+    }
+    return "작업 요청을 PC 작업함에 등록했습니다.\nPC에서 http://127.0.0.1:8844 를 열고 요청을 확인한 뒤 실행 승인해 주세요. 실행 기록과 결과는 이 호출에 연결됩니다.";
+  }
+  if (existsSync(output)) return readFileSync(output, "utf8");
+  saveJobFile(directory, "brief.md", [
+    `# ${BOT[bot].name} 작업 기록`, "",
+    `회의실: ${room}`, `호출 ID: ${msg.id}`, "",
+    "## 요청", msg.text, "", "## 회의 맥락",
+    ...history.map(message => `### ${SPEAKER[message.senderId] || message.senderId}\n\n${message.text}\n`)
+  ].join("\n"));
+  saveJobFile(directory, "status.json", JSON.stringify({ status: "running", room, messageId: msg.id, bot }, null, 2));
+  try {
+    const raw = await runCli(BOT[bot].cmd, buildPrompt(bot, room, history, msg));
+    saveJobFile(directory, "result.md", raw);
+    saveJobFile(directory, "status.json", JSON.stringify({ status: "completed", room, messageId: msg.id, bot }, null, 2));
+    return raw;
+  } catch (error) {
+    saveJobFile(directory, "status.json", JSON.stringify({ status: "failed", error: error.message }, null, 2));
+    throw error;
+  }
 }
 
 function runCli(cmdLine, prompt, timeoutMs = 240000) {
@@ -280,7 +329,11 @@ async function answerMessage(room, msg, bot, list) {
   log(`… [${room}] ${BOT[bot].name} 답 작성 중`);
   try {
     const history = list.filter(m => m.at <= msg.at).slice(-HISTORY);
-    const reply = tidy(await runCli(BOT[bot].cmd, buildPrompt(bot, room, history, msg)));
+    const raw = DRY
+      ? await runCli(BOT[bot].cmd, buildPrompt(bot, room, history, msg))
+      : await generateJobReply(room, msg, bot, history);
+    const artifact = DRY ? "" : `\n\nPC 작업 기록 · ${jobDirectory(room, msg, bot)}\n파일 · brief.md / result.md / status.json`;
+    const reply = tidy(raw).slice(0, Math.max(0, 3800 - artifact.length)) + artifact;
     if (DRY) log(`(DRY) ${BOT[bot].name}:\n${reply}`);
     else {
       // The Worker may have answered this message while the CLI was running.
@@ -444,6 +497,11 @@ async function reportLimits() {
 let stop = false;
 process.on("SIGINT", () => { stop = true; log("■ 감시 종료"); process.exit(0); });
 const once = process.argv.includes("--once");
+if (!once && !DRY) {
+  const taskServer = createTaskServer({ root: join(HERE, "work"), base: BASE });
+  taskServer.on("error", error => log(`PC 작업함 시작 실패: ${error.message}`));
+  taskServer.listen(8844, "127.0.0.1", () => log("PC 작업함 http://127.0.0.1:8844"));
+}
 do {
   await tick();
   if (Date.now() - lastLimitsAt >= LIMITS_EVERY) { lastLimitsAt = Date.now(); await reportLimits(); }

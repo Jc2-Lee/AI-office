@@ -31,7 +31,8 @@ function app() {
     globalThis.api = { state, KEYS, store, initMessages, subscribeRoom, sendMessage,
       subscribeOffice, subscribePresence, teardownFirebase, parseConfigText,
       maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
-      saveDraft, addComposerText, messagesForRoom, recoverFailedMessage };
+      saveDraft, addComposerText, messagesForRoom, recoverFailedMessage,
+      renderMessages, changeRoomHistory, trackCall, renderCallWaits, retryFailedMessage };
     renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
       renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
       showView = toast = setAiTyping = () => {};
@@ -70,6 +71,79 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test("호출 대기는 모델별 기준으로 계산하고 같은 호출의 답변으로만 완료한다", () => {
+  const h = app();
+  firestore(h);
+  h.api.state.messages.great = [];
+  const at = Date.now();
+  const call = { id: "call-1", senderId: "me", text: "@전원 검토해 줘", createdAt: at };
+  h.api.trackCall(call, "great");
+  h.api.trackCall(call, "great");
+  let records = JSON.parse(h.storage.get(h.api.KEYS.calls));
+  assert.equal(records.length, 3);
+  assert.match(h.element("#callWaits").innerHTML, /피클.*예상 대기 4:59|피클.*예상 대기 5:00/s);
+  h.api.state.messages.great = [
+    { senderId: "gpt", replyToId: "older-call", createdAt: at + 1 },
+    { senderId: "claude", replyToId: "call-1", createdAt: at + 1 }
+  ];
+  h.api.renderCallWaits();
+  records = JSON.parse(h.storage.get(h.api.KEYS.calls));
+  assert.equal(records.find(call => call.model === "gpt").done, undefined);
+  assert.ok(records.find(call => call.model === "claude").done);
+  records.find(call => call.model === "gpt").at = at - 120000;
+  h.storage.set(h.api.KEYS.calls, JSON.stringify(records));
+  h.api.renderCallWaits();
+  assert.match(h.element("#callWaits").innerHTML, /예상 시간 초과/);
+  h.api.state.room = "command";
+  h.api.renderCallWaits();
+  assert.equal(h.element("#callWaits").hidden, true);
+});
+
+test("전송 재시도는 동일 ID를 유지하고 이미 저장된 메시지를 다시 쓰지 않는다", async () => {
+  const h = app();
+  const { fs, writes } = firestore(h);
+  const original = { id: "retry-1", senderId: "me", text: "요청", mentions: [], createdAt: Date.now(), failed: true };
+  const key = "/great";
+  h.api.store.set(h.api.KEYS.failedMessages, { [key]: [original] });
+  fs.getDoc = async () => ({ exists: () => true, data: () => original });
+  await h.api.retryFailedMessage(original.id);
+  assert.equal(writes.length, 0);
+  assert.equal(h.api.store.get(h.api.KEYS.failedMessages, {})[key].length, 0);
+  assert.equal(h.api.messagesForRoom("great").filter(message => message.id === original.id).length, 1);
+});
+
+test("대화 검색과 답변 원문은 현재 방에 표시할 수 있는 기록만 사용한다", () => {
+  const h = app();
+  const { listeners } = firestore(h);
+  h.api.subscribeRoom();
+  const doc = (id, senderId, text, extra = {}) => ({
+    id, data: () => ({ senderId, text, createdAt: { toMillis: () => 1000 }, ...extra })
+  });
+  listeners[0].next({ docs: [
+    doc("source", "me", "비공개가 될 <b>원문</b>"),
+    doc("reply", "gpt", "찾을 답변", { replyToId: "source", attachmentName: "AGENDA.pdf" }),
+    doc("legacy", "claude", "옛날 답변")
+  ] });
+  h.element("#chatSearchInput").value = "agenda.PDF";
+  h.api.renderMessages();
+  const html = () => h.element("#chatList").innerHTML;
+  assert.match(html(), /data-reply-source="source"/);
+  assert.match(html(), /&lt;b&gt;원문&lt;\/b&gt;/);
+  assert.doesNotMatch(html(), /data-id="source"|옛날 답변|<b>원문<\/b>/);
+
+  h.api.changeRoomHistory("great", true);
+  listeners[0].next({ docs: [
+    doc("source", "me", "비공개가 될 <b>원문</b>"),
+    doc("new-reply", "gpt", "새 답변", {
+      replyToId: "source", createdAt: { toMillis: () => Date.now() + 1000 }
+    })
+  ] });
+  h.element("#chatSearchInput").value = "새 답변";
+  h.api.renderMessages();
+  assert.match(html(), /현재 대화에서 원문을 볼 수 없어요/);
+  assert.doesNotMatch(html(), /비공개가 될|data-reply-source/);
+});
+
 test("PC 감시기는 전원 호출을 병렬 처리하고 다른 호출의 답변과 구분한다", async () => {
   const calls = [];
   const posts = [];
@@ -89,6 +163,8 @@ test("PC 감시기는 전원 호출을 병렬 처리하고 다른 호출의 답�
     listMessages: async () => replies,
     buildPrompt: bot => bot,
     runCli: bot => { calls.push(bot); return bot === "gpt" ? gpt.promise : claude.promise; },
+    generateJobReply: (_room, _msg, bot) => { calls.push(bot); return bot === "gpt" ? gpt.promise : claude.promise; },
+    jobDirectory: () => "test-work",
     hasReply: async (_room, bot, id) => bot === "claude" && id === request.id,
     postMessage: async (room, bot, text, id) => posts.push([room, bot, text, id])
   });
@@ -100,7 +176,10 @@ test("PC 감시기는 전원 호출을 병렬 처리하고 다른 호출의 답�
   assert.deepEqual(calls, ["claude", "gpt"]);
   gpt.resolve("GPT 답변");
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(posts, [["great", "gpt", "GPT 답변", "new-call"]]);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].slice(0, 2), ["great", "gpt"]);
+  assert.match(posts[0][2], /^GPT 답변/);
+  assert.equal(posts[0][3], "new-call");
   claude.resolve("Claude 답변");
   await result;
   assert.equal(posts.length, 1);
@@ -335,14 +414,14 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.1", "digitalnomad-office-v1.6.7"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.8"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
   let done;
   handlers.activate({ waitUntil: promise => { done = promise; } });
   await done;
-  assert.deepEqual(deleted, ["digitalnomad-office-v1.6.1"]);
+  assert.deepEqual(deleted, ["digitalnomad-office-v1.6.7"]);
 });
 
 const workerContext = vm.createContext({ Response, URL, AbortController, setTimeout, clearTimeout });

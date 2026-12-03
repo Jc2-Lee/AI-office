@@ -31,6 +31,7 @@ Write-Host ("✔ Node {0} · Claude {1} · Codex {2}" -f (node -v), ($(if ($hasC
 # 2) 감시기 받기
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 Invoke-WebRequest -UseBasicParsing -Uri $Raw -OutFile (Join-Path $Dir "watch.mjs")
+Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/Jc2-Lee/AI-office/$Branch/pc-watcher/task-console.mjs" -OutFile (Join-Path $Dir "task-console.mjs")
 Write-Host "✔ 감시기 받음 → $Dir"
 
 # 3) PC 켤 때 자동 실행 (창 없이 백그라운드, 기록은 watch.log)
