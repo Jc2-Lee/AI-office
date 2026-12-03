@@ -1070,6 +1070,17 @@ h1, h2, h3, p { margin: 0; }
 
 #navGrid, #tabbar { display: none !important; }
 #lottoToggle { min-height: 40px; }
+.agent-status-group { margin: 16px 0; }
+.agent-status-group h4 { margin: 0; padding: 7px 0; font-size: 15px; }
+.agent-status-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.agent-status-row > div { min-width: 0; }
+.agent-status-row small { display: block; margin-top: 5px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
+.agent-status-label { flex-shrink: 0; padding: 4px 7px; border-radius: 6px; background: var(--card-soft-2); color: var(--text-2); font-size: 11px; }
+.agent-status-label.received { color: var(--brown); background: var(--brown-soft); }
+@media (max-width: 699px) {
+  .ai-badge .ai-label { display: inline; font-size: 12px; }
+  .ai-badge .mode-pill { display: none; }
+}
 #taskMode { max-width: 66px; min-height: 40px; border: 0; border-radius: 8px; background: var(--card-soft-2); font-size: 13px; }
 .message-action { min-height: 36px; padding: 5px 8px; color: var(--brown); font-size: 12px; }
 .message-action:disabled { opacity: .6; cursor: wait; }

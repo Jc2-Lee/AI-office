@@ -247,13 +247,13 @@ Object.assign(externalAccounts.find(member => member.id === "subphone"), {
   name: "보리", fullName: "보리 (서브1)", aliases: ["서브폰", "보리"]
 });
 Object.assign(externalAccounts.find(member => member.id === "muse"), {
-  name: "뮤즈1", fullName: "뮤즈 계정 1", aliases: ["뮤즈", "뮤즈1"], service: "Meta Muse",
-  badge: "연결 전", role: "Meta Muse 계정 1", detail: "계정별 연결 확인이 필요합니다.",
+  name: "뮤즈2", accountNumber: 2, fullName: "뮤즈 계정 2", aliases: ["뮤즈", "뮤즈2", "muse2"], service: "Meta Muse",
+  badge: "Meta Muse", role: "Meta Muse 계정 2", detail: "먼저 연결한 계정입니다.",
   status: "away", lastSeen: ""
 });
-for (let account = 2; account <= 10; account++) {
+for (const account of [1, 3, 4, 5, 6, 7, 8, 9, 10]) {
   externalAccounts.push({
-    id: `muse${account}`, name: `뮤즈${account}`, fullName: `뮤즈 계정 ${account}`,
+    id: `muse${account}`, name: `뮤즈${account}`, accountNumber: account, fullName: `뮤즈 계정 ${account}`,
     service: "Meta Muse", aliases: [`뮤즈${account}`], badge: "연결 전", avatarText: `M${account}`, color: "muse",
     role: `Meta Muse 계정 ${account}`, detail: "계정별 연결 확인이 필요합니다.",
     channels: [], status: "away", room: "great", lastSeen: ""

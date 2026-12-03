@@ -1013,6 +1013,7 @@ function jumpToReplySource(id) {
 
 function renderMessages() {
   renderCallWaits();
+  if (!$("#agentStatusSheet").hidden) renderAgentStatus();
   const scroll = $("#chatScroll");
   const top = scroll.scrollTop || 0;
   const rect = scroll.getBoundingClientRect?.();
@@ -1786,9 +1787,59 @@ function renderMapIfVisible() {
 }
 
 /* ── 설정 모달 ───────────────────────────────────────── */
+function agentDisplayName(member) {
+  return member.service === "Meta Muse" ? `뮤즈${member.accountNumber}` : member.name;
+}
+
+function agentStatus(member) {
+  if (state.fb.status !== "live") return { label: "확인 전", detail: "회의실 실시간 연결 후 확인" };
+  const messages = Object.values(state.messages).flat().filter(message =>
+    message.senderId === member.id && !message.failed && !message.seed);
+  const latest = messages.reduce((last, message) =>
+    !last || message.createdAt > last.createdAt ? message : last, null);
+  if (!latest) return { label: "확인 전", detail: "불러온 대화에 수신 기록 없음" };
+  const confirmation = messages.some(message => message.text.startsWith("회의실 연결 확인 "));
+  return {
+    label: confirmation ? "확인글 수신" : "응답 기록 있음",
+    detail: "최근 수신 " + new Date(latest.createdAt).toLocaleString("ko-KR", {
+      timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit"
+    })
+  };
+}
+
+function renderAgentStatus() {
+  const groups = [
+    { title: "GPT", members: DATA.members.filter(member => member.id === "gpt") },
+    { title: "Claude", members: DATA.members.filter(member => member.id === "claude") },
+    { title: "피클", members: DATA.members.filter(member => member.service === "피클") },
+    { title: "뮤즈", members: DATA.members.filter(member => member.service === "Meta Muse")
+      .sort((a, b) => a.accountNumber - b.accountNumber) },
+    { title: "키링", members: DATA.members.filter(member => member.id === "keyring") },
+    { title: "부이", members: DATA.members.filter(member => member.id === "vooy") }
+  ];
+  $("#agentStatusSummary").textContent = state.fb.status === "live"
+    ? "불러온 대화의 수신 기록 기준입니다. 예약 작업과 현재 실행 여부는 각 서비스에서 확인하세요."
+    : "로컬 모드입니다. 연결 설정에서 실시간 회의실에 연결해 주세요.";
+  $("#agentStatusList").innerHTML = groups.map(group => `
+    <section class="agent-status-group"><h4>${group.title}${group.members.length > 1 ? ` · ${group.members.length}개 계정` : ""}</h4>
+      ${group.members.map((member, index) => {
+        const status = agentStatus(member);
+        const label = group.title === "피클" ? `${index + 1}. ${member.name}` : agentDisplayName(member);
+        return `<div class="agent-status-row"><div><strong>${esc(label)}</strong><small>${esc(status.detail)}</small></div>
+          <span class="agent-status-label ${status.label === "확인 전" ? "" : "received"}">${status.label}</span></div>`;
+      }).join("")}
+    </section>`).join("");
+}
+
+function openAgentStatus() {
+  renderAgentStatus();
+  openSheet("#agentStatusSheet");
+}
+
 function agentSetupPrompt(id) {
   const member = memberById(id);
   if (!member?.service) return "";
+  const name = agentDisplayName(member);
   const project = state.fb.projectId || "jaechans-ai-office";
   const key = `${project}/${id}`;
   const challenges = store.get(KEYS.agentChallenges, {});
@@ -1797,13 +1848,13 @@ function agentSetupPrompt(id) {
   const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(project)}/databases/(default)/documents/rooms`;
   const confirmation = {
     fields: {
-      senderId: { stringValue: id }, senderName: { stringValue: member.name },
+      senderId: { stringValue: id }, senderName: { stringValue: name },
       text: { stringValue: `회의실 연결 확인 ${challenges[key]}` },
       createdAt: { timestampValue: "<현재 UTC 시각 RFC3339>" }
     }
   };
   return [
-    `이 계정의 회의실 ID는 ${id}, 표시 이름은 ${member.name}입니다. 다른 계정 대신 답하지 마세요.`,
+    `이 계정의 회의실 ID는 ${id}, 표시 이름은 ${name}입니다. 다른 계정 대신 답하지 마세요.`,
     "AI 오피스의 대회의실·지휘실 호출 수신을 연결하려 합니다.",
     "먼저 HTTP GET/POST 도구와 앱을 닫아도 유지되는 10분 주기 예약 작업을 지원하는지 확인하고 보고하세요.",
     "지원하지 않으면 해당 제한을 알려주세요. 실제 등록 전에는 자동 수신 설정을 완료했다고 말하지 마세요.",
@@ -1847,7 +1898,7 @@ function openAgentSetup() {
   closeSettings();
   const select = $("#agentSetupSelect");
   select.innerHTML = DATA.members.filter(member => member.service).map(member =>
-    `<option value="${esc(member.id)}">${esc(member.name)} · ${esc(member.service)}</option>`).join("");
+    `<option value="${esc(member.id)}">${esc(agentDisplayName(member))} · ${esc(member.service)}</option>`).join("");
   select.value = "pickle";
   updateAgentSetup();
   openSheet("#agentSetupSheet");
@@ -2088,6 +2139,11 @@ function insertMention(name) {
 
 /* ── 이벤트 연결 ─────────────────────────────────────── */
 function bindEvents() {
+  $("#agentStatusConnect").addEventListener("click", openAgentSetup);
+  $("#agentStatusSettings").addEventListener("click", () => {
+    closeSheets(true);
+    openSettings();
+  });
   $("#agentSetupSelect").addEventListener("change", updateAgentSetup);
   $("#agentSetupRefresh").addEventListener("click", updateAgentSetup);
   $("#agentSetupCopy").addEventListener("click", async () => {
@@ -2120,7 +2176,7 @@ function bindEvents() {
   $("#themeBtn").addEventListener("click", () => {
     applyTheme(state.theme === "dark" ? "light" : "dark");
   });
-  $("#aiBadge").addEventListener("click", openSettings);
+  $("#aiBadge").addEventListener("click", openAgentStatus);
   $("#settingsClose").addEventListener("click", closeSettings);
   $("#settingsModal").addEventListener("click", (e) => { if (e.target.id === "settingsModal") closeSettings(); });
 

@@ -33,9 +33,9 @@
     </div>
     <div class="head-actions">
       <button class="room-history-btn" id="lottoToggle" type="button">로또</button>
-      <button class="ai-badge" id="aiBadge" type="button" aria-label="AI 연결 상태 · Firebase 설정 열기">
+      <button class="ai-badge" id="aiBadge" type="button" aria-label="AI 현황 열기">
         <span class="ai-gear">⚙</span>
-        <span class="ai-label">AI</span>
+        <span class="ai-label">AI 현황</span>
         <span class="mode-pill" id="modePill">로컬</span>
       </button>
       <button class="theme-btn" id="themeBtn" type="button" aria-label="테마 전환">
@@ -138,6 +138,19 @@
 
 <!-- ── 시트/모달 ───────────────────────────────────────── -->
 <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
+
+<div class="sheet" id="agentStatusSheet" hidden role="dialog" aria-modal="true" aria-labelledby="agentStatusTitle">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head"><h3 id="agentStatusTitle">AI 현황</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
+  <div class="sheet-body">
+    <p class="cfg-help" id="agentStatusSummary"></p>
+    <div id="agentStatusList"></div>
+    <div class="cfg-actions">
+      <button class="btn btn-primary" id="agentStatusConnect" type="button">계정 연결</button>
+      <button class="btn btn-ghost" id="agentStatusSettings" type="button">연결 설정</button>
+    </div>
+  </div>
+</div>
 
 <div class="sheet" id="agentSetupSheet" hidden role="dialog" aria-modal="true" aria-labelledby="agentSetupTitle">
   <div class="sheet-grip"></div>
