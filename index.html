@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="64x64" href="./assets/icons/favicon-64.png" />
 <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
 <link rel="preload" href="./assets/fonts/Pretendard-Regular.woff" as="font" type="font/woff" crossorigin />
-<link rel="stylesheet" href="./styles.css?v=1.7.1" />
+<link rel="stylesheet" href="./styles.css?v=1.7.2" />
 </head>
 <body>
 <div class="app" id="app">
@@ -89,7 +89,7 @@
           <button class="chat-latest-btn" id="chatLatestBtn" type="button" hidden>↓ 최신 메시지</button>
           <div class="ai-typing" id="aiTyping" role="status" hidden><i></i><span id="aiTypingText">답변 작성 중…</span></div>
           <div class="mention-pop" id="mentionPop" hidden></div>
-          <div class="call-guide"><button type="button" class="call-kind broadcast" id="composerAll">@전원</button><span>GPT·Claude 실시간 / 피클 약 5분 / 뮤즈 약 10분</span><label><input id="urgentCall" type="checkbox">급함</label><span class="silent-rule" title="멘션한 AI만 답합니다">🔇 @로 부른 AI만 답해요 · 안 부른 AI는 조용히 있습니다</span></div>
+          <div class="call-guide"><button type="button" class="call-kind broadcast" id="composerAll">@전원</button><span>GPT·Claude 실시간 / 피클 약 5분 / 뮤즈 약 10분</span><label><input id="urgentCall" type="checkbox">급함</label><span class="silent-rule" title="문장 첫 이름이나 @멘션으로 호출">첫머리에 이름을 쓰면 그 AI만 답해요</span></div>
           <div class="composer" id="composer">
             <select id="taskMode" aria-label="메시지 종류">
               <option value="">대화</option>
@@ -97,7 +97,7 @@
               <option value="/실행">실행</option>
             </select>
             <button hidden class="plus-btn" id="plusBtn" type="button" aria-label="첨부 · 템플릿 · 작성자 전환">＋</button>
-            <textarea id="composerInput" rows="1" placeholder="메시지 입력 · @로 AI 호출" enterkeyhint="send" aria-label="메시지 입력" maxlength="3999"></textarea>
+            <textarea id="composerInput" rows="1" placeholder="예: 뮤즈3, 의견 줘" enterkeyhint="send" aria-label="메시지 입력" maxlength="3999"></textarea>
             <button class="send-btn" id="sendBtn" type="button">보내기</button>
           </div>
           <div class="composer-meta" id="composerMeta" hidden>
@@ -205,6 +205,18 @@
   </div>
 </div>
 
+<div class="sheet" id="museAccountSheet" hidden role="dialog" aria-modal="true" aria-labelledby="museAccountTitle">
+  <div class="sheet-head"><h3 id="museAccountTitle">뮤즈 계정 정보</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
+  <form id="museAccountForm" class="sheet-body">
+    <label for="museNickname">별명 (선택)</label>
+    <input id="museNickname" class="cfg-input" maxlength="40" placeholder="예: 영상 담당" autocomplete="off">
+    <label for="museLoginEmail">로그인 이메일 (선택)</label>
+    <input id="museLoginEmail" class="cfg-input" type="email" maxlength="254" placeholder="name@example.com" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <p class="cfg-help">계정을 구분하기 위한 메모입니다. 이 브라우저에만 저장합니다.</p>
+    <button id="museAccountSave" class="btn btn-primary" type="submit">저장</button>
+  </form>
+</div>
+
 <div class="sheet" id="plusSheet" hidden role="dialog" aria-modal="true" aria-label="메시지 도구">
   <div class="sheet-grip"></div>
   <div class="sheet-head"><h3>메시지 도구</h3><button class="sheet-close" data-close-sheet type="button">✕</button></div>
@@ -231,8 +243,8 @@
 
 <input type="file" id="fileInput" accept="image/*,.pdf,.txt,.md,.xlsx,.csv" hidden />
 
-<script src="./data.js?v=1.7.1"></script>
-<script src="./firebase-config.js?v=1.7.1"></script>
-<script type="module" src="./app.js?v=1.7.1"></script>
+<script src="./data.js?v=1.7.2"></script>
+<script src="./firebase-config.js?v=1.7.2"></script>
+<script type="module" src="./app.js?v=1.7.2"></script>
 </body>
 </html>
