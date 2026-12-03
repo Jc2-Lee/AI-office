@@ -1124,6 +1124,14 @@ function renderMessageSelection() {
 
 function renderMessages() {
   renderMessageSelection();
+  if (!$("#roomHistorySheet").hidden) {
+    const hasMessages = visibleRoomMessages(state.room).length > 0;
+    $("#roomHistoryClear").disabled = state.historyBusy || !hasMessages;
+    $("#roomHistorySelect").disabled = state.historyBusy || !hasMessages;
+    const shared = state.sharedHistory[state.room];
+    const local = store.get(KEYS.clearedRooms, {})[roomClearKey(state.room)];
+    $("#roomHistoryRestore").hidden = !local && !shared?.before && !shared?.ids?.length;
+  }
   renderCallWaits();
   if (!$("#agentStatusSheet").hidden) renderAgentStatus();
   const scroll = $("#chatScroll");
