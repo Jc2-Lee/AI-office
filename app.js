@@ -101,10 +101,17 @@ function renderCallWaits() {
   if (!box) return;
   const now = Date.now();
   const key = roomClearKey(state.room);
-  const messages = messagesForRoom(state.room);
   const records = store.get(KEYS.calls, []);
+  const calls = records.filter(call => call.key === key && CALL_MODELS[call.model]);
+  if (!calls.length) { box.hidden = true; return; }
+  const messages = messagesForRoom(state.room);
+  const local = store.get(KEYS.clearedRooms, {})[key];
+  const shared = state.fb.db && state.sharedHistory[state.room];
   let changed = false;
-  const html = records.filter(call => call.key === key && CALL_MODELS[call.model]).map(call => {
+  const html = calls.map(call => {
+    if ((state.fb.db && !state.historyReady) || shared?.ids?.includes(call.id) ||
+        (shared?.before && call.at <= shared.before) || local?.ids?.includes(call.id) ||
+        (local?.at && call.at < local.at)) return "";
     const model = CALL_MODELS[call.model];
     const reply = messages.find(message => !message.failed && message.senderId === call.model && message.replyToId === call.id);
     if (reply && !call.done) { call.done = now; changed = true; }
@@ -885,11 +892,17 @@ function renderRoomStatus() {
 }
 
 function messagesForRoom(roomId) {
+  const seen = new Set();
   return [
     ...(state.messages[roomId] || []),
     ...(store.get(KEYS.failedMessages, {})[roomClearKey(roomId)] || []),
     ...(state.pendingMessages[roomId]?.values() || [])
-  ];
+  ].filter(message => {
+    if (!message.id) return true;
+    if (seen.has(message.id)) return false;
+    seen.add(message.id);
+    return true;
+  });
 }
 
 function saveFailedMessage(message, roomId) {
@@ -1230,7 +1243,7 @@ function renderMessageList() {
       lastDate = dateKey;
       divider = `<div class="date-divider"><span>${fmtDateDivider(m.createdAt)}</span></div>`;
     }
-    const badge = m.senderId === "me" ? "" : `<span class="msg-badge">${esc(mem.badge || "AI")}</span>`;
+    const badge = m.senderId === "me" ? "" : `<span class="msg-badge">${esc(mem.badge === "연결 전" ? (mem.service || "AI") : (mem.badge || "AI"))}</span>`;
     const replies = list.filter(message => message.replyToId === m.id && !message.failed).length;
     const attach = m.attachment ? `
       <div class="msg-attach">${m.attachment.dataUrl && String(m.attachment.type || "").startsWith("image/")

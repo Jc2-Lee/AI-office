@@ -537,7 +537,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.16"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.17"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
@@ -579,4 +579,15 @@ test("두 AI 중 하나가 실패해도 성공한 답변을 반환한다", async
   assert.equal(response.status, 200);
   assert.equal(data.replies[0].senderId, "gpt");
   assert.equal(data.errors[0].target, "claude");
+});
+
+test("같은 ID의 서버 글과 기기 실패 기록은 한 번만 보이고 다른 ID의 같은 본문은 보존한다", () => {
+  const h = app();
+  firestore(h);
+  const saved = { id: "saved", senderId: "me", text: "다시 확인", createdAt: 1000 };
+  h.api.state.messages.great = [saved, { ...saved, id: "different" }];
+  h.api.store.set(h.api.KEYS.failedMessages, { "/great": [{ ...saved, failed: true }] });
+  const rows = h.api.messagesForRoom("great");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].failed, undefined);
 });
