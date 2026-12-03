@@ -464,7 +464,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.12"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.13"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);

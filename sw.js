@@ -1,12 +1,12 @@
 /* 디지털노마드 AI 오피스 — 서비스 워커 (앱 셸 캐시) */
-const CACHE = "digitalnomad-office-v1.6.12";
+const CACHE = "digitalnomad-office-v1.6.13";
 const ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./app.js",
-  "./data.js",
-  "./firebase-config.js",
+  "./styles.css?v=1.6.13",
+  "./app.js?v=1.6.13",
+  "./data.js?v=1.6.13",
+  "./firebase-config.js?v=1.6.13",
   "./manifest.json",
   "./assets/fonts/Pretendard-Regular.woff",
   "./assets/fonts/Pretendard-SemiBold.woff",
@@ -21,7 +21,7 @@ const ASSETS = [
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE).then((cache) => cache.addAll(ASSETS.map(url => new Request(url, { cache: "reload" })))).then(() => self.skipWaiting())
   );
 });
 
