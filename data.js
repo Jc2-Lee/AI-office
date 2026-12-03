@@ -237,3 +237,38 @@ window.AI_OFFICE_DATA = {
     { label: "체크리스트", text: "체크리스트로 정리해 줘:\n1. \n2. \n3. " }
   ]
 };
+
+// Keep existing sender IDs so earlier conversations still resolve to the same accounts.
+const externalAccounts = window.AI_OFFICE_DATA.members;
+for (const member of externalAccounts) {
+  if (["pickle", "subphone", "sub2", "sub3"].includes(member.id)) member.service = "피클";
+}
+Object.assign(externalAccounts.find(member => member.id === "subphone"), {
+  name: "보리", fullName: "보리 (서브1)", aliases: ["서브폰"]
+});
+Object.assign(externalAccounts.find(member => member.id === "muse"), {
+  name: "뮤즈1", fullName: "뮤즈 계정 1", aliases: ["뮤즈"], service: "Meta Muse",
+  badge: "연결 전", role: "Meta Muse 계정 1", detail: "계정별 연결 확인이 필요합니다.",
+  status: "away", lastSeen: ""
+});
+for (let account = 2; account <= 10; account++) {
+  externalAccounts.push({
+    id: `muse${account}`, name: `뮤즈${account}`, fullName: `뮤즈 계정 ${account}`,
+    service: "Meta Muse", badge: "연결 전", avatarText: `M${account}`, color: "muse",
+    role: `Meta Muse 계정 ${account}`, detail: "계정별 연결 확인이 필요합니다.",
+    channels: [], status: "away", room: "great", lastSeen: ""
+  });
+}
+for (const account of [
+  { id: "keyring", name: "키링", service: "Keyring", avatarText: "키" },
+  { id: "vooy", name: "부이", service: "Vooy", avatarText: "부" }
+]) {
+  externalAccounts.push({
+    ...account, fullName: account.name, badge: "연결 전", color: "muse",
+    role: `${account.service} 계정`, detail: "휴대폰 앱에서 연결 확인이 필요합니다.",
+    channels: [], status: "away", room: "great", lastSeen: ""
+  });
+}
+window.AI_OFFICE_DATA.rooms.forEach(room => {
+  room.members = externalAccounts.map(member => member.id);
+});

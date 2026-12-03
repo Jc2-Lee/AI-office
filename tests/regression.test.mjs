@@ -32,7 +32,8 @@ function app() {
       subscribeOffice, subscribePresence, teardownFirebase, parseConfigText,
       maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
       saveDraft, addComposerText, messagesForRoom, recoverFailedMessage,
-      renderMessages, changeRoomHistory, trackCall, renderCallWaits, retryFailedMessage };
+      renderMessages, changeRoomHistory, trackCall, renderCallWaits, retryFailedMessage, parseMentions,
+      agentSetupPrompt, updateAgentSetup };
     renderMessages = renderModeBadge = renderRoomTabs = renderRoomStatus =
       renderComposerMeta = autoGrow = hideMentionPop = scrollChatToBottom =
       showView = toast = setAiTyping = () => {};
@@ -70,6 +71,36 @@ const deferred = () => {
   const promise = new Promise(r => { resolve = r; });
   return { promise, resolve };
 };
+
+test("전체 호출은 피클들과 뮤즈를 포함한 등록 멤버 ID를 멘션에 기록한다", () => {
+  const h = app();
+  for (const text of ["전원 나와", "모두 확인해 줘", "@all 검토해 줘", "@전원 의견 줘"]) {
+    const mentions = Array.from(h.api.parseMentions(text));
+    for (const id of ["all", "pickle", "subphone", "sub2", "sub3", "gpt", "claude", "muse", "muse10", "keyring", "vooy"]) {
+      assert.ok(mentions.includes(id), `${text}: ${id}`);
+    }
+    assert.ok(!mentions.includes("me"));
+  }
+  assert.equal(h.api.parseMentions("보고서에 전원이라는 단어가 있어요").length, 0);
+  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈10")), ["muse10"]);
+  assert.deepEqual(Array.from(h.api.parseMentions("@보리")), ["subphone"]);
+});
+
+test("계정별 연결 확인은 자기 ID와 확인글이 함께 일치해야 한다", () => {
+  const h = app();
+  const prompt = h.api.agentSetupPrompt("muse10");
+  assert.match(prompt, /10분마다/);
+  assert.match(prompt, /"stringValue": "muse10"/);
+  const challenge = JSON.parse(h.storage.get(h.api.KEYS.agentChallenges))["jaechans-ai-office/muse10"];
+  h.element("#agentSetupSelect").value = "muse10";
+  h.api.state.fb.status = "live";
+  h.api.state.messages.great = [{ senderId: "muse", text: `회의실 연결 확인 ${challenge}` }];
+  h.api.updateAgentSetup();
+  assert.match(h.element("#agentSetupStatus").textContent, /확인 전/);
+  h.api.state.messages.great.push({ senderId: "muse10", text: `회의실 연결 확인 ${challenge}` });
+  h.api.updateAgentSetup();
+  assert.match(h.element("#agentSetupStatus").textContent, /확인글 수신/);
+});
 
 test("호출 대기는 모델별 기준으로 계산하고 같은 호출의 답변으로만 완료한다", () => {
   const h = app();
@@ -414,7 +445,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.8"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.6.9"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);

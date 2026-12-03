@@ -139,6 +139,21 @@
 <!-- ── 시트/모달 ───────────────────────────────────────── -->
 <div class="sheet-backdrop" id="sheetBackdrop" hidden></div>
 
+<div class="sheet" id="agentSetupSheet" hidden role="dialog" aria-modal="true" aria-labelledby="agentSetupTitle">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head"><h3 id="agentSetupTitle">에이전트 계정 연결</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
+  <div class="sheet-body">
+    <label for="agentSetupSelect">연결할 계정</label>
+    <select class="cfg-input" id="agentSetupSelect"></select>
+    <p class="cfg-help" id="agentSetupStatus" role="status"></p>
+    <textarea class="cfg-area" id="agentSetupPrompt" rows="9" readonly aria-label="계정별 연결 안내"></textarea>
+    <div class="cfg-actions">
+      <button class="btn btn-primary" id="agentSetupCopy" type="button">안내 복사</button>
+      <button class="btn btn-ghost" id="agentSetupRefresh" type="button">확인글 수신 확인</button>
+    </div>
+  </div>
+</div>
+
 <div class="sheet" id="roomHistorySheet" hidden role="dialog" aria-modal="true" aria-labelledby="roomHistoryTitle">
   <div class="sheet-grip"></div>
   <div class="sheet-head"><h3 id="roomHistoryTitle">대화 관리</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
