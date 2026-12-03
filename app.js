@@ -23,7 +23,8 @@ const KEYS = {
   clearedRooms: "aiOffice.clearedRooms.v1",
   failedMessages: "aiOffice.failedMessages.v1",
   agentChallenges: "aiOffice.agentChallenges.v1",
-  agentConnections: "aiOffice.agentConnections.v1"
+  agentConnections: "aiOffice.agentConnections.v1",
+  compact: "aiOffice.compact.v1"
 };
 
 const store = {
@@ -70,10 +71,14 @@ const state = {
   // Cloudflare Worker(GPT·Claude 즉답) 설정 — 이 기기에만 저장
   worker: Object.assign({ url: "", secret: "", auto: false }, store.get(KEYS.worker, {}) || {}),
   aiPendingNames: [],
-  aiPendingCounts: {}
+  aiPendingCounts: {},
+  // PC 카톡형 작은 창 모드 — 이 기기에만 저장
+  compact: store.get(KEYS.compact, false) === true
 };
 
 const expandedReplies = new Set();
+const foldableReplies = new Set();
+const expandedCalls = new Set();
 
 function callTargets(message) {
   if (message.failed || (message.senderId !== "me" && (!memberById(message.senderId)?.pickleId || message.replyToId))) return [];
@@ -107,13 +112,30 @@ function callMarkup(message, replies) {
   const members = callTargets(message);
   if (!members.length) return "";
   const all = (message.mentions?.length ? message.mentions : parseMentions(message.text)).includes("all");
-  const chips = members.map(member => {
+  const rows = members.map(member => {
     const done = replies.some(reply => reply.senderId === member.id && !reply.failed);
     const heartbeat = state.pollChecks?.[`_check_${state.room}_${member.id}`];
     const status = done ? "완료" : state.fb.status !== "live" && !workerReady() ? "로컬 저장" : waitLabel(message, member, heartbeat, Date.now());
-    return `<span class="call-chip">${esc(member.name)} · <span ${done ? "" : `data-wait-for="${esc(member.id)}" data-called-at="${Number(message.createdAt)}" data-call-id="${esc(message.id)}"`}>${status}</span>${message.urgent && !done && !["gpt", "claude"].includes(member.id) && pollSeconds(member) ? ` · 확인 주기 약 ${Math.ceil((Number(heartbeat?.seconds) || pollSeconds(member)) / 60)}분` : ""}</span>`;
+    return { member, done, heartbeat, status };
+  });
+  const waiting = rows.filter(row => !row.done && row.status !== "로컬 저장").length;
+  const doneCount = rows.filter(row => row.done).length;
+  const limit = 4;
+  const expanded = expandedCalls.has(message.id);
+  const collapsed = !expanded && rows.length > limit;
+  // 접힌 상태에서는 완료 칩을 앞에 모아 보여 주고, 펼치면 멘션 순서대로 보여 준다.
+  const ordered = collapsed ? rows.filter(row => row.done).concat(rows.filter(row => !row.done)) : rows;
+  const visible = collapsed ? ordered.slice(0, limit - 1) : rows;
+  const chips = visible.map(({ member, done, heartbeat, status }) => {
+    const chipState = done ? "done" : status === "로컬 저장" ? "local" : "waiting";
+    const pending = done ? "" : ` data-wait-for="${esc(member.id)}" data-called-at="${Number(message.createdAt)}" data-call-id="${esc(message.id)}"`;
+    return `<span class="call-chip ${chipState}" data-state="${chipState}">${esc(member.name)} · <span ${pending}>${status}</span>${message.urgent && !done && !["gpt", "claude"].includes(member.id) && pollSeconds(member) ? ` · 확인 주기 약 ${Math.ceil((Number(heartbeat?.seconds) || pollSeconds(member)) / 60)}분` : ""}</span>`;
   }).join("");
-  return `<div class="msg-calls"><button type="button" class="call-kind ${all ? "broadcast" : ""}" data-thread="${esc(message.id)}">${message.urgent ? "급함 · " : ""}${all ? "전체 호출" : "개별 호출"} · 모아보기</button>${chips}</div>`;
+  const hidden = rows.length - visible.length;
+  const more = hidden > 0
+    ? `<button type="button" class="call-more" data-call-more="${esc(message.id)}" aria-expanded="false" title="대기 ${waiting} · 완료 ${doneCount} · 숨긴 ${hidden}개 보기">+${hidden}</button>`
+    : expanded && rows.length > limit ? `<button type="button" class="call-more" data-call-more="${esc(message.id)}" aria-expanded="true">접기</button>` : "";
+  return `<div class="msg-calls" title="@로 부른 AI만 답합니다. 부르지 않은 AI는 조용히 있습니다"><button type="button" class="call-kind ${all ? "broadcast" : ""}" data-thread="${esc(message.id)}">${message.urgent ? "급함 · " : ""}${all ? "전체 호출" : "개별 호출"} · 모아보기</button>${chips}${more}</div>`;
 }
 
 function renderCallWaits() {
@@ -179,6 +201,89 @@ function toast(msg, ms = 2200) {
 }
 function hostOf(url) {
   try { return new URL(url).hostname.replace(/^www\./, ""); } catch (e) { return ""; }
+}
+
+/* ── PC 작은 창(카톡형) 모드 ───────────────────── */
+function applyCompact(on) {
+  state.compact = !!on;
+  document.documentElement.dataset.compact = state.compact ? "1" : "0";
+  store.set(KEYS.compact, state.compact);
+  const btn = $("#compactBtn");
+  if (!btn) return;
+  btn.classList.toggle("on", state.compact);
+  btn.setAttribute("aria-pressed", String(state.compact));
+  btn.title = state.compact ? "넓은 창으로 보기" : "PC 작은 창 모드 (카톡형)";
+  const label = btn.querySelector(".compact-label");
+  if (label) label.textContent = state.compact ? "넓게" : "작은 창";
+  requestAnimationFrame(() => {
+    updateFoldButtons();
+    if (isNearChatBottom(400)) scrollChatToBottom();
+  });
+}
+
+/* ── AI 초대 문구 ─────────────────────────────── */
+function officeUrl() {
+  try {
+    if (/^https?:$/.test(location.protocol) && location.host) {
+      return location.origin + location.pathname.replace(/index\.html$/, "");
+    }
+  } catch (e) { /* Node 테스트 환경 등 */ }
+  return "https://jc2-lee.github.io/AI-office/";
+}
+
+function invitePrompt(roomId = state.room) {
+  const room = roomById(roomId);
+  const project = state.fb.projectId || "jaechans-ai-office";
+  const messages = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(project)}/databases/(default)/documents/rooms/${roomId}/messages`;
+  return [
+    `[AI 오피스 초대 · ${room.name}]`,
+    "",
+    "아래 오피스 방에 들어와 제 지시에 답해 주세요. 부른 AI만 답하고, 부르지 않은 AI는 아무 글도 남기지 않습니다.",
+    "",
+    `· 앱: ${officeUrl()}`,
+    `· 방: ${room.name} (roomId: ${roomId})`,
+    `· 데이터: Firestore rooms/${roomId}/messages · 프로젝트 ${project}`,
+    "",
+    "[1] 연결 확인 — 아래 주소로 한 번만 POST하고 성공한 문서 ID를 알려 주세요.",
+    `POST ${messages}?documentId=agent-check-<내ID>-<임의값>`,
+    '{"fields":{"senderId":{"stringValue":"<내ID>"},"senderName":{"stringValue":"<표시 이름>"},"text":{"stringValue":"회의실 연결 확인 <임의값>"},"createdAt":{"timestampValue":"<현재 UTC 시각 RFC3339>"}}}',
+    "",
+    "[2] 수신 방식 — 둘 중 하나만 고르세요.",
+    "· 수동 확인(크레딧 절약): 자동 조회 작업을 만들지 않습니다.",
+    "  제가 \"확인해 줘\"라고 할 때만 최신 글을 읽습니다.",
+    `  GET ${messages}?pageSize=10&orderBy=createdAt%20desc`,
+    "· 자동 확인: 앱을 닫아도 도는 예약 작업이 필요합니다.",
+    "  30분~1시간 주기로 같은 주소를 읽고, 처리한 호출 ID를 저장해 같은 호출에 두 번 답하지 않게 합니다.",
+    "  주기를 지원하지 않으면 그 사실을 알려 주세요. 등록 전에는 자동 수신을 켰다고 말하지 마세요.",
+    "",
+    "[3] 답변 규칙",
+    "· 재찬님(me)이나 피클 계정이 올린 새 글에서 mentions에 all 또는 내 ID가 있을 때만 답합니다.",
+    "· replyToId가 있는 글(다른 AI의 답글)은 새 호출로 보지 않습니다.",
+    "· 호출 대상이 아니면 수신 확인·거절 문구도 보내지 않습니다.",
+    "· 첫 줄에 결론, 본문은 3~4줄로 정리합니다.",
+    "· 답변은 같은 방에 POST하고 replyToId에 호출 문서 ID를 넣습니다.",
+    "  문서 ID는 reply-<내ID>-<호출문서ID>로 고정하고, 시간 초과 시 GET으로 먼저 확인하세요(409는 이미 저장된 답변).",
+    "· 급함으로 표시된 호출을 먼저 처리합니다.",
+    "· 계정 비밀번호나 토큰은 회의실에 올리지 마세요.",
+    "",
+    "이 문구를 그대로 복사해 붙여넣으면 됩니다."
+  ].join("\n");
+}
+
+async function copyInvitePrompt() {
+  const text = invitePrompt();
+  const field = $("#invitePromptText");
+  if (field) field.value = text;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("초대 문구를 복사했어요 · AI에게 붙여넣으세요", 2600);
+    return true;
+  } catch (e) {
+    openSheet("#inviteSheet");
+    if (field) { field.focus(); field.select(); }
+    toast("복사 권한이 없어 문구를 열었어요 · 길게 눌러 복사해 주세요", 3200);
+    return false;
+  }
 }
 
 /* ── 테마 ─────────────────────────────────────────────── */
@@ -1350,8 +1455,23 @@ function renderMessageList() {
 
 function updateFoldButtons() {
   for (const button of $$("[data-fold]", $("#chatList"))) {
-    const body = button.closest(".msg-body").querySelector(".reply-text");
-    button.hidden = !expandedReplies.has(button.dataset.fold) && body.scrollHeight <= body.clientHeight + 1;
+    const body = button.closest(".msg-body")?.querySelector(".reply-text");
+    if (!body) continue;
+    const id = button.dataset.fold;
+    const open = expandedReplies.has(id);
+    if (!open && body.scrollHeight > body.clientHeight + 1) foldableReplies.add(id);
+    const show = open || foldableReplies.has(id);
+    button.hidden = !show;
+    button.setAttribute("aria-expanded", String(open));
+    if (!show) continue;
+    let extra = 0;
+    if (!open) {
+      const lineHeight = parseFloat(getComputedStyle(body).lineHeight) || 0;
+      if (lineHeight > 0) extra = Math.max(0, Math.round(body.scrollHeight / lineHeight) - 4);
+    }
+    button.textContent = open ? "접기" : `더 보기${extra > 0 ? ` +${extra}줄` : ""}`;
+    const bubble = body.closest(".bubble");
+    if (bubble) bubble.classList.toggle("is-clamped", !open && show);
   }
 }
 
@@ -1425,6 +1545,7 @@ function showView(name) {
     else b.removeAttribute("aria-current");
   });
   if (!["bots", "memos"].includes(name)) state.lastNav = name;
+  if (name === "meeting") requestAnimationFrame(updateFoldButtons);
   if (name === "map" && !$("#mapBody").children.length) renderMap();
   if (name === "dashboard" && !$("#dashboardBody").children.length) renderDashboard();
   if (name === "calendar" && !$("#calendarBody").children.length) renderCalendar();
@@ -2437,6 +2558,18 @@ function bindEvents() {
   $("#themeBtn").addEventListener("click", () => {
     applyTheme(state.theme === "dark" ? "light" : "dark");
   });
+  $("#compactBtn").addEventListener("click", () => applyCompact(!state.compact));
+  $("#inviteCopyBtn").addEventListener("click", copyInvitePrompt);
+  $("#inviteSheetCopy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText($("#invitePromptText").value);
+      toast("초대 문구를 복사했어요.");
+    } catch {
+      $("#invitePromptText").focus();
+      $("#invitePromptText").select();
+      toast("문구를 선택했어요 · 길게 눌러 복사해 주세요");
+    }
+  });
   $("#aiBadge").addEventListener("click", openAgentStatus);
   $("#settingsClose").addEventListener("click", closeSettings);
   $("#settingsModal").addEventListener("click", (e) => { if (e.target.id === "settingsModal") closeSettings(); });
@@ -2527,11 +2660,17 @@ function bindEvents() {
       const open = !expandedReplies.has(fold.dataset.fold);
       if (open) expandedReplies.add(fold.dataset.fold); else expandedReplies.delete(fold.dataset.fold);
       fold.closest(".msg-body").querySelector(".reply-text").classList.toggle("expanded", open);
-      fold.setAttribute("aria-expanded", String(open));
-      fold.textContent = open ? "접기" : "더 보기";
+      updateFoldButtons();
       return;
     }
     const retry = event.target.closest("[data-retry-msg]");
+    const more = event.target.closest("[data-call-more]");
+    if (more) {
+      if (expandedCalls.has(more.dataset.callMore)) expandedCalls.delete(more.dataset.callMore);
+      else expandedCalls.add(more.dataset.callMore);
+      renderMessages();
+      return;
+    }
     if (retry) retryFailedMessage(retry.dataset.retryMsg);
     const thread = event.target.closest("[data-thread]");
     if (thread) {
@@ -2614,7 +2753,10 @@ function bindEvents() {
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && state.view === "meeting") updateChatFade();
+    if (document.visibilityState === "visible" && state.view === "meeting") {
+      updateFoldButtons();
+      updateChatFade();
+    }
   });
 }
 
@@ -2635,6 +2777,8 @@ function appendAttachment(attachment, roomId = state.room) {
 function init() {
   if (!DATA.rooms.some(room => room.id === state.room)) state.room = DATA.rooms[0].id;
   applyTheme(state.theme === "dark" ? "dark" : "light");
+  applyCompact(state.compact);
+  if (document.fonts?.ready) document.fonts.ready.then(() => updateFoldButtons()).catch(() => {});
   initMessages();
   state.limits = store.get(KEYS.limits, null) || DATA.limits.map(l => Object.assign({}, l));
   state.channels = store.get(KEYS.channels, null) || DATA.channels.map(c => Object.assign({}, c));
@@ -2676,7 +2820,8 @@ function init() {
   window.AIOffice = {
     state, showView, setTab, switchRoom, sendMessage, drawLotto, renderMemos,
     renderMessages, subscribeRoom, openSettings, parseConfigText, initFirebase, teardownFirebase,
-    maybeAiReply, callWorker, detectAiTargets, normalizeWorkerUrl, workerConfig, workerReady
+    maybeAiReply, callWorker, detectAiTargets, normalizeWorkerUrl, workerConfig, workerReady,
+    callMarkup, waitLabel, invitePrompt, applyCompact, updateFoldButtons, parseMentions
   };
 }
 

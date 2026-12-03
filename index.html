@@ -14,7 +14,7 @@
 <link rel="icon" type="image/png" sizes="64x64" href="./assets/icons/favicon-64.png" />
 <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png" />
 <link rel="preload" href="./assets/fonts/Pretendard-Regular.woff" as="font" type="font/woff" crossorigin />
-<link rel="stylesheet" href="./styles.css?v=1.6.22" />
+<link rel="stylesheet" href="./styles.css?v=1.7.0" />
 </head>
 <body>
 <div class="app" id="app">
@@ -33,6 +33,8 @@
     </div>
     <div class="head-actions">
       <button class="room-history-btn" id="lottoToggle" type="button">로또</button>
+      <button class="compact-btn" id="compactBtn" type="button" aria-pressed="false" aria-label="PC 작은 창 모드" title="PC 작은 창 모드 (카톡형)"><span class="compact-ico" aria-hidden="true">▭</span><span class="compact-label">작은 창</span></button>
+      <button class="invite-btn" id="inviteCopyBtn" type="button" aria-label="AI 초대 문구 복사" title="AI 초대 문구 복사"><span class="invite-ico" aria-hidden="true">🔗</span><span class="invite-label">초대 문구</span></button>
       <button class="ai-badge" id="aiBadge" type="button" aria-label="AI 현황 열기">
         <span class="ai-gear">⚙</span>
         <span class="ai-label">AI 현황</span>
@@ -87,7 +89,7 @@
           <button class="chat-latest-btn" id="chatLatestBtn" type="button" hidden>↓ 최신 메시지</button>
           <div class="ai-typing" id="aiTyping" role="status" hidden><i></i><span id="aiTypingText">답변 작성 중…</span></div>
           <div class="mention-pop" id="mentionPop" hidden></div>
-          <div class="call-guide"><button type="button" class="call-kind broadcast" id="composerAll">@전원</button><span>GPT·Claude 실시간 / 피클 약 5분 / 뮤즈 약 10분</span><label><input id="urgentCall" type="checkbox">급함</label></div>
+          <div class="call-guide"><button type="button" class="call-kind broadcast" id="composerAll">@전원</button><span>GPT·Claude 실시간 / 피클 약 5분 / 뮤즈 약 10분</span><label><input id="urgentCall" type="checkbox">급함</label><span class="silent-rule" title="멘션한 AI만 답합니다">🔇 @로 부른 AI만 답해요 · 안 부른 AI는 조용히 있습니다</span></div>
           <div class="composer" id="composer">
             <select id="taskMode" aria-label="메시지 종류">
               <option value="">대화</option>
@@ -189,6 +191,19 @@
   </div>
 </div>
 
+<div class="sheet" id="inviteSheet" hidden role="dialog" aria-modal="true" aria-labelledby="inviteTitle">
+  <div class="sheet-grip"></div>
+  <div class="sheet-head"><h3 id="inviteTitle">AI 초대 문구</h3><button class="sheet-close" data-close-sheet type="button" aria-label="닫기">✕</button></div>
+  <div class="sheet-body">
+    <p class="cfg-help" id="inviteHelp">아래 문구를 복사해 초대할 AI(피클·Claude·GPT)에게 붙여넣으세요. 수동 확인 모드를 쓰면 크레딧을 아낄 수 있어요.</p>
+    <textarea class="cfg-area" id="invitePromptText" rows="9" readonly aria-label="AI 초대 문구"></textarea>
+    <div class="cfg-actions">
+      <button class="btn btn-primary" id="inviteSheetCopy" type="button">복사</button>
+      <button class="btn btn-ghost" data-close-sheet type="button">닫기</button>
+    </div>
+  </div>
+</div>
+
 <div class="sheet" id="plusSheet" hidden role="dialog" aria-modal="true" aria-label="메시지 도구">
   <div class="sheet-grip"></div>
   <div class="sheet-head"><h3>메시지 도구</h3><button class="sheet-close" data-close-sheet type="button">✕</button></div>
@@ -215,8 +230,8 @@
 
 <input type="file" id="fileInput" accept="image/*,.pdf,.txt,.md,.xlsx,.csv" hidden />
 
-<script src="./data.js?v=1.6.22"></script>
-<script src="./firebase-config.js?v=1.6.22"></script>
-<script type="module" src="./app.js?v=1.6.22"></script>
+<script src="./data.js?v=1.7.0"></script>
+<script src="./firebase-config.js?v=1.7.0"></script>
+<script type="module" src="./app.js?v=1.7.0"></script>
 </body>
 </html>

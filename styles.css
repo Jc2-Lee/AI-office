@@ -1119,3 +1119,100 @@ h1, h2, h3, p { margin: 0; }
 .call-chip { color:var(--bubble-text); background:var(--bubble); }
 .reply-text { display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
 .reply-text.expanded { display:block; }
+
+/* ─────────────────────────────────────────────────────────
+   1.7.0 · 셋톡형 개편
+   · 호출 상태 칩(대기중/완료) 구분
+   · @ 없는 AI 침묵 규칙 안내
+   · PC 작은 창(카톡형) 모드 · 초대 문구 복사 버튼
+   ───────────────────────────────────────────────────────── */
+
+/* 호출 상태 칩 — 대기중: 호박색 / 완료: 민트 */
+.call-chip { display: inline-flex; align-items: center; font-weight: 700; letter-spacing: -.1px; }
+.call-chip.waiting { background: #FFF3DA; border-color: #E7C583; color: #7A5510; }
+.call-chip.waiting::before { content: "⏳"; margin-right: 4px; font-size: 11px; }
+.call-chip.done { background: #E3F6EE; border-color: #98D6C0; color: #1D6B54; }
+.call-chip.done::before { content: "✓"; margin-right: 4px; font-weight: 900; }
+.call-chip.local { background: var(--chip); border-color: var(--line-2); color: var(--text-2); }
+.call-chip.local::before { content: "💾"; margin-right: 4px; font-size: 10px; }
+.call-more {
+  border: 1px dashed var(--line-2); border-radius: 12px; padding: 2px 8px;
+  font-size: 12px; font-weight: 800; color: var(--text-2); background: transparent;
+}
+.call-more:hover { background: var(--card-soft); }
+[data-theme="dark"] .call-chip.waiting { background: #392C15; border-color: #6E5626; color: #EFCB8A; }
+[data-theme="dark"] .call-chip.done { background: #16332A; border-color: #2E6B57; color: #93DCC3; }
+
+/* 부른 AI만 답한다는 규칙 안내 (입력창 위) */
+.silent-rule {
+  flex-basis: 100%; text-align: right;
+  font-size: 11px; font-weight: 600; color: var(--text-2);
+  line-height: 1.45; letter-spacing: -.1px;
+}
+
+/* 헤더 버튼 — 작은 창 / 초대 문구 */
+.compact-btn, .invite-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  height: 36px; padding: 0 10px; border-radius: 999px;
+  background: var(--metal-grad); border: 1px solid var(--metal-line);
+  font-size: 12px; font-weight: 800; color: #3E4C61; white-space: nowrap;
+  box-shadow: inset 0 1px 0 var(--metal-hi), 0 2px 8px rgba(var(--shadow), .08);
+  transition: background .2s ease, color .2s ease, border-color .2s ease, transform .12s ease;
+}
+.compact-btn:active, .invite-btn:active { transform: scale(.96); }
+.invite-btn { color: #1E3A5F; }
+.invite-ico, .compact-ico { font-size: 13px; line-height: 1; }
+.compact-btn { display: none; }
+.compact-btn.on { background: #DCE8F9; border-color: #A9C4E6; color: #17324F; }
+[data-theme="dark"] .compact-btn, [data-theme="dark"] .invite-btn { background: var(--card-soft); border-color: var(--line-2); color: var(--text-2); }
+[data-theme="dark"] .compact-btn.on { background: #1D2E45; border-color: #3A5A80; color: #BFD9F4; }
+@media (max-width: 1023px) {
+  .invite-btn { width: 36px; padding: 0; }
+  .invite-label { display: none; }
+}
+@media (min-width: 1024px) {
+  .compact-btn { display: inline-flex; }
+}
+
+/* PC 작은 창(카톡형) 모드 */
+@media (min-width: 1024px) {
+  html[data-compact="1"] .app {
+    max-width: 448px;
+    height: min(calc(100dvh - 24px), 900px);
+    margin: 12px auto;
+    border: 1px solid var(--metal-line);
+    border-radius: 20px;
+    box-shadow: 0 26px 70px rgba(15, 23, 42, .32), inset 0 1px 0 rgba(255, 255, 255, .7);
+    overflow: hidden;
+  }
+  html[data-compact="1"] .app-header {
+    flex-direction: row; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 12px 14px 6px;
+  }
+  html[data-compact="1"] .brand { gap: 8px; }
+  html[data-compact="1"] .brand h1 { font-size: 17px; }
+  html[data-compact="1"] .brand-sub { display: none; }
+  html[data-compact="1"] .me-avatar { width: 38px; height: 38px; border-radius: 14px; }
+  html[data-compact="1"] .me-avatar span { font-size: 17px; }
+  html[data-compact="1"] .head-actions { justify-content: flex-end; gap: 5px; }
+  html[data-compact="1"] .ai-badge { flex: 0 0 auto; height: 36px; padding: 0 9px; }
+  html[data-compact="1"] .ai-badge .ai-label { display: none; }
+  html[data-compact="1"] .compact-btn, html[data-compact="1"] .invite-btn { width: 36px; padding: 0; }
+  html[data-compact="1"] .compact-label, html[data-compact="1"] .invite-label { display: none; }
+  html[data-compact="1"] .theme-btn { width: 38px; height: 36px; font-size: 16px; border-radius: 13px; }
+  html[data-compact="1"] .meeting-card { margin: 8px 8px 4px; border-radius: 16px; }
+  html[data-compact="1"] .room-tabs { margin: 8px 8px 0; }
+  html[data-compact="1"] .room-status { padding: 9px 12px 8px; }
+  html[data-compact="1"] .chat-scroll { padding: 14px 12px 8px; }
+  html[data-compact="1"] .chat-list { max-width: 100%; gap: 16px; }
+  html[data-compact="1"] .bubble { max-width: 100%; font-size: 14.5px; }
+  html[data-compact="1"] .msg-avatar { width: 36px; height: 36px; font-size: 16px; }
+  html[data-compact="1"] .composer-wrap { max-width: 100%; padding: 8px 10px 12px; }
+  html[data-compact="1"] .mention-pop { left: 10px; right: 10px; }
+}
+
+/* AI 초대 문구 시트 — 화면 안에 들어오게 높이 고정 */
+#invitePromptText { height: 38dvh; max-height: 38dvh; min-height: 150px; }
+
+/* 시트가 열려 있으면 토스트를 위로 — 시트 버튼을 가리지 않게 */
+.sheet.open ~ .toast { bottom: auto; top: calc(16px + env(safe-area-inset-top, 0px)); }
