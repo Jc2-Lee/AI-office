@@ -176,6 +176,7 @@ function profileOf(id) {
   if (!base) return null;
   const p = Object.assign({}, base, state.profiles[id] || {});
   if (base.service === "Meta Muse" || base.pickleId) p.name = agentDisplayName(base);
+  else if (base.retired) p.name = base.name;
   // 실시간 모드: 방에 마지막으로 글 쓴 시각으로 상태를 계산합니다.
   const pr = state.presence && state.presence[id];
   if (pr) Object.assign(p, presenceOf(pr.at), { room: pr.room });
@@ -275,11 +276,11 @@ const inviteReceipts = new Map();
 let openedInvite = "";
 
 function nextMuseSlot(registry, used = []) {
-  for (let n = 3; n <= 10; n++) {
-    const id = "muse" + n;
+  for (let n = 1; n <= 10; n++) {
+    const id = "muse" + String(n).padStart(3, "0");
     if (!registry[id] && !used.includes(id)) return id;
   }
-  throw new Error("뮤즈 3~10번이 모두 배정됐어요.");
+  throw new Error("뮤즈001~010이 모두 배정됐어요.");
 }
 
 function showInvitation(id, entry) {
@@ -304,7 +305,7 @@ function updateInviteRegistry(db, registry) {
     }
   }
   for (const [id, entry] of Object.entries(museInvites)) {
-    if (!/^muse(?:[3-9]|10)$/.test(id) || !entry?.code || !DATA.rooms.some(r => r.id === entry.room)) continue;
+    if (!/^muse(?:00[1-9]|010)$/.test(id) || !entry?.code || !DATA.rooms.some(r => r.id === entry.room)) continue;
     if (!inviteReceipts.has(id)) {
       const fs = window.__aiOfficeFs;
       const receipt = { code: entry.code, confirmed: false };
@@ -457,10 +458,10 @@ function parseMentions(text) {
       continue;
     }
     const token = name.toLowerCase();
-    const numberedMuse = token.match(/^(?:뮤즈|muse)([1-9]\d*)$/);
+    const numberedMuse = token.match(/^(?:뮤즈|muse)(\d{1,3})$/);
     const member = numberedMuse
-      ? DATA.members.find(m => m.service === "Meta Muse" && m.accountNumber === Number(numberedMuse[1]))
-      : DATA.members.find(member => !member.discovered && [member.id, member.name, ...(member.aliases || [])]
+      ? DATA.members.find(m => m.service === "Meta Muse" && m.accountNumber > 0 && m.accountNumber === Number(numberedMuse[1]))
+      : DATA.members.find(member => !member.discovered && !member.retired && [member.id, member.name, ...(member.aliases || [])]
       .some(alias => alias.toLowerCase() === token));
     if (member && (explicit.length || member.id !== "me")) found.push(member.id);
     else if (token === "클로드") found.push("claude");
@@ -471,7 +472,7 @@ function parseMentions(text) {
     }
   }
   if (AI_CALL_ALL.test(String(text || "")) && (!/@[가-힣A-Za-z0-9_]/.test(text) || /@(?:all|모두|전원)(?![가-힣A-Za-z0-9_])/i.test(text))) {
-    found.push("all", ...DATA.members.filter(member => member.id !== "me").map(member => member.id));
+    found.push("all", ...DATA.members.filter(member => member.id !== "me" && !member.retired).map(member => member.id));
   }
   return Array.from(new Set(found));
 }
@@ -1713,7 +1714,7 @@ function renderMap() {
       </button>`;
   }).join("");
 
-  const locations = DATA.members.map(m => {
+  const locations = DATA.members.filter(m => !m.retired).map(m => {
     const p = profileOf(m.id);
     const room = roomById(p.room);
     const stText = p.status === "online" ? "활동 중" : p.status === "idle" ? "대기" : "자리 비움";
@@ -1969,7 +1970,7 @@ function renderLotto() {
 
 /* ── 봇 ──────────────────────────────────────────────── */
 function renderBots() {
-  const cards = DATA.members.map(base => {
+  const cards = DATA.members.filter(base => !base.retired).map(base => {
     const p = profileOf(base.id);
     const st = p.status === "online" ? "활동 중" : p.status === "idle" ? "대기" : "자리 비움";
     return `
@@ -2073,7 +2074,7 @@ function openBotSheet(id) {
     const detail = $("#botDetail").value.trim();
     state.profiles[id] = Object.assign({}, state.profiles[id] || {}, { name, role, detail, status });
     const base = memberById(id);
-    if (base) { if (!base.pickleId && base.service !== "Meta Muse") base.name = name; base.role = role; base.detail = detail; base.status = status; }
+    if (base) { if (!base.pickleId && base.service !== "Meta Muse" && !base.retired) base.name = name; base.role = role; base.detail = detail; base.status = status; }
     store.set(KEYS.profiles, state.profiles);
     closeSheets();
     renderBots();
@@ -2252,7 +2253,7 @@ function renderMapIfVisible() {
 
 /* ── 설정 모달 ───────────────────────────────────────── */
 function agentDisplayName(member) {
-  return member.service === "Meta Muse" ? `뮤즈${member.accountNumber}` : member.name;
+  return member.service === "Meta Muse" ? `뮤즈${String(member.accountNumber).padStart(3, "0")}` : member.name;
 }
 
 function agentStatus(member) {
@@ -2473,7 +2474,7 @@ async function addPickle() {
 
 function fillAgentSelect(id) {
   const select = $("#agentSetupSelect");
-  select.innerHTML = DATA.members.filter(member => member.service).map(member =>
+  select.innerHTML = DATA.members.filter(member => member.service && !member.retired).map(member =>
     `<option value="${esc(member.id)}">${esc(agentDisplayName(member))} · ${esc(member.service)}</option>`).join("");
   select.value = memberById(id) ? id : "pickle";
   updateAgentSetup();
@@ -2693,7 +2694,7 @@ function showMentionPop(query) {
   const pop = $("#mentionPop");
   const q = (query || "").toLowerCase();
   const list = [{ id: "all", name: "전원", emoji: "📣" }].concat(
-    DATA.members.filter(m => m.id !== "me").map(m => {
+    DATA.members.filter(m => m.id !== "me" && !m.retired).map(m => {
       const p = profileOf(m.id);
       return { id: m.id, name: p.name, emoji: m.service === "Meta Muse" ? "🎵" : p.avatarText };
     })
@@ -3000,7 +3001,7 @@ function init() {
   Object.keys(state.profiles).forEach(id => {
     const base = memberById(id), p = state.profiles[id];
     if (base) Object.assign(base, {
-      name: base.pickleId || base.service === "Meta Muse" ? base.name : p.name || base.name, role: p.role || base.role,
+      name: base.pickleId || base.service === "Meta Muse" || base.retired ? base.name : p.name || base.name, role: p.role || base.role,
       detail: p.detail || base.detail, status: p.status || base.status
     });
   });

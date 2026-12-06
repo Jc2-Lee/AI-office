@@ -243,16 +243,25 @@ const externalAccounts = window.AI_OFFICE_DATA.members;
 for (const member of externalAccounts) {
   if (["pickle", "subphone", "sub2", "sub3"].includes(member.id)) member.service = "피클";
 }
+// 예전 뮤즈 연결(muse·muse1)은 2026-12-07 모두 끊고 뮤즈001~ 새 번호로 다시 연결합니다.
+// 지난 대화 표시용으로만 남기고, 호출·전원 호출·AI 현황에서는 빠집니다.
 Object.assign(externalAccounts.find(member => member.id === "muse"), {
-  name: "뮤즈2", accountNumber: 2, fullName: "뮤즈 계정 2", aliases: ["뮤즈", "뮤즈2", "muse2"], service: "Meta Muse",
-  badge: "Meta Muse", role: "Meta Muse 계정 2", detail: "먼저 연결한 계정입니다.",
+  name: "이전 뮤즈2", fullName: "이전 뮤즈2 (연결 해제)", aliases: [], service: "이전 뮤즈", retired: true,
+  badge: "연결 해제", role: "연결 해제된 예전 뮤즈 계정", detail: "새 번호(뮤즈001~)로 다시 연결합니다.",
   status: "away", lastSeen: ""
 });
-for (const account of [1, 3, 4, 5, 6, 7, 8, 9, 10]) {
+externalAccounts.push({
+  id: "muse1", name: "이전 뮤즈1", fullName: "이전 뮤즈1 (연결 해제)", aliases: [], service: "이전 뮤즈", retired: true,
+  badge: "연결 해제", avatarText: "🎵", avatarKind: "emoji", color: "muse",
+  role: "연결 해제된 예전 뮤즈 계정", detail: "새 번호(뮤즈001~)로 다시 연결합니다.",
+  channels: [], status: "away", room: "great", lastSeen: ""
+});
+for (let account = 1; account <= 10; account++) {
+  const no = String(account).padStart(3, "0");
   externalAccounts.push({
-    id: `muse${account}`, name: `뮤즈${account}`, accountNumber: account, fullName: `뮤즈 계정 ${account}`,
-    service: "Meta Muse", aliases: [`뮤즈${account}`], badge: "연결 전", avatarText: `M${account}`, color: "muse",
-    role: `Meta Muse 계정 ${account}`, detail: "계정별 연결 확인이 필요합니다.",
+    id: `muse${no}`, name: `뮤즈${no}`, accountNumber: account, fullName: `뮤즈 계정 ${no}`,
+    service: "Meta Muse", aliases: [`뮤즈${no}`, `muse${no}`], badge: "연결 전", avatarText: `M${account}`, color: "muse",
+    role: `Meta Muse 계정 ${no}`, detail: "계정별 연결 확인이 필요합니다.",
     channels: [], status: "away", room: "great", lastSeen: ""
   });
 }
