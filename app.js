@@ -2253,7 +2253,8 @@ function renderMapIfVisible() {
 
 /* ── 설정 모달 ───────────────────────────────────────── */
 function agentDisplayName(member) {
-  return member.service === "Meta Muse" ? `뮤즈${String(member.accountNumber).padStart(3, "0")}` : member.name;
+  if (member.service !== "Meta Muse") return member.name;
+  return member.label || `뮤즈${String(member.accountNumber).padStart(3, "0")}`;
 }
 
 function agentStatus(member) {

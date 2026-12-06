@@ -265,6 +265,11 @@ for (let account = 1; account <= 10; account++) {
     channels: [], status: "away", room: "great", lastSeen: ""
   });
 }
+// 뮤즈001 = 크롬에 로그인돼 있던 mini 계정 (사용자 지정 표시 이름)
+Object.assign(externalAccounts.find(member => member.id === "muse001"), {
+  label: "뮤즈(mini)", fullName: "뮤즈(mini) · 뮤즈001",
+  aliases: ["뮤즈001", "muse001", "뮤즈mini", "뮤즈미니", "mini", "미니"]
+});
 for (const account of [
   { id: "keyring", name: "키링", service: "Keyring", avatarText: "키" },
   { id: "vooy", name: "부이", service: "Vooy", avatarText: "부" }

@@ -673,12 +673,15 @@ test("예전 뮤즈는 지난 글 이름만 남고 새 뮤즈는 세 자리 번�
     h.c.testMemberId = id;
     assert.equal(vm.runInContext("profileOf(testMemberId).name", h.c), label);
   }
-  for (const [id, label] of [["muse001", "뮤즈001"], ["muse002", "뮤즈002"], ["muse010", "뮤즈010"]]) {
+  for (const [id, label] of [["muse002", "뮤즈002"], ["muse010", "뮤즈010"]]) {
     h.c.testMemberId = id;
     const displayed = vm.runInContext("profileOf(testMemberId).name", h.c);
     assert.equal(displayed, label);
     assert.deepEqual(Array.from(h.api.parseMentions("@" + displayed)), [id]);
   }
+  h.c.testMemberId = "muse001";
+  assert.equal(vm.runInContext("agentDisplayName(memberById(testMemberId))", h.c), "뮤즈(mini)");
+  for (const call of ["@뮤즈mini", "@미니", "@뮤즈1", "@뮤즈001"]) assert.deepEqual(Array.from(h.api.parseMentions(call)), ["muse001"], call);
 });
 
 test("AI 기기 시계가 앞서도 나중에 서버에 도착한 내 글이 아래에 온다", async () => {
