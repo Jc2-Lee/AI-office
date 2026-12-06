@@ -77,18 +77,19 @@ test("전체 호출은 피클들과 뮤즈를 포함한 등록 멤버 ID를 멘�
   const h = app();
   for (const text of ["전원 나와", "모두 확인해 줘", "@all 검토해 줘", "@전원 의견 줘"]) {
     const mentions = Array.from(h.api.parseMentions(text));
-    for (const id of ["all", "pickle", "subphone", "sub2", "sub3", "gpt", "claude", "muse", "muse10", "keyring", "vooy"]) {
+    for (const id of ["all", "pickle", "subphone", "sub2", "sub3", "gpt", "claude", "muse001", "muse010", "keyring", "vooy"]) {
       assert.ok(mentions.includes(id), `${text}: ${id}`);
     }
-    assert.ok(!mentions.includes("me"));
+    for (const id of ["me", "muse", "muse1"]) assert.ok(!mentions.includes(id), `${text}: ${id}`);
   }
   assert.equal(h.api.parseMentions("보고서에 전원이라는 단어가 있어요").length, 0);
-  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈10")), ["muse10"]);
+  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈10")), ["muse010"]);
+  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈010")), ["muse010"]);
   assert.deepEqual(Array.from(h.api.parseMentions("@보리")), ["subphone"]);
-  h.c.window.AI_OFFICE_DATA.members.find(member => member.id === "muse").name = "기존 별명";
-  assert.ok(h.api.parseMentions("@뮤즈2").includes("muse"));
-  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈1")), ["muse1"]);
-  assert.ok(!h.api.parseMentions("@뮤즈1").includes("muse"));
+  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈2")), ["muse002"]);
+  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈001")), ["muse001"]);
+  assert.deepEqual(Array.from(h.api.parseMentions("@뮤즈")), []);
+  assert.deepEqual(Array.from(h.api.parseMentions("@muse1")), ["muse001"]);
 });
 
 test("피클 등록 목록을 다시 받아도 이름과 개별 호출 대상이 유지된다", () => {
@@ -110,30 +111,30 @@ test("피클 등록 목록을 다시 받아도 이름과 개별 호출 대상이
 
 test("계정별 연결 확인은 자기 ID와 확인글이 함께 일치해야 한다", () => {
   const h = app();
-  const prompt = h.api.agentSetupPrompt("muse10");
+  const prompt = h.api.agentSetupPrompt("muse010");
   assert.match(prompt, /10분마다/);
-  assert.match(prompt, /"stringValue": "muse10"/);
-  const challenge = JSON.parse(h.storage.get(h.api.KEYS.agentChallenges))["jaechans-ai-office/muse10"];
-  h.element("#agentSetupSelect").value = "muse10";
+  assert.match(prompt, /"stringValue": "muse010"/);
+  const challenge = JSON.parse(h.storage.get(h.api.KEYS.agentChallenges))["jaechans-ai-office/muse010"];
+  h.element("#agentSetupSelect").value = "muse010";
   h.api.state.fb.status = "live";
   h.api.state.messages.great = [{ senderId: "muse", text: `회의실 연결 확인 ${challenge}` }];
   h.api.updateAgentSetup();
   assert.match(h.element("#agentSetupStatus").textContent, /확인 전/);
-  h.api.state.messages.great.push({ senderId: "muse10", text: `회의실 연결 확인 ${challenge}` });
+  h.api.state.messages.great.push({ senderId: "muse010", text: `회의실 연결 확인 ${challenge}` });
   h.api.updateAgentSetup();
   assert.match(h.element("#agentSetupStatus").textContent, /확인글 수신/);
 });
 
 test("AI 현황은 샘플과 실패 메시지를 실제 수신 기록으로 표시하지 않는다", () => {
   const h = app();
-  const member = h.c.window.AI_OFFICE_DATA.members.find(member => member.id === "muse1");
+  const member = h.c.window.AI_OFFICE_DATA.members.find(member => member.id === "muse001");
   h.api.state.fb.status = "live";
   h.api.state.messages.great = [
-    { senderId: "muse1", text: "샘플", createdAt: 1, seed: true },
-    { senderId: "muse1", text: "실패", createdAt: 2, failed: true }
+    { senderId: "muse001", text: "샘플", createdAt: 1, seed: true },
+    { senderId: "muse001", text: "실패", createdAt: 2, failed: true }
   ];
   assert.equal(h.api.agentStatus(member).label, "확인 전");
-  h.api.state.messages.great.push({ senderId: "muse1", text: "회의실 연결 확인 test", createdAt: Date.now() });
+  h.api.state.messages.great.push({ senderId: "muse001", text: "회의실 연결 확인 test", createdAt: Date.now() });
   assert.equal(h.api.agentStatus(member).label, "확인글 수신");
   h.api.state.fb.status = "local";
   assert.equal(h.api.agentStatus(member).label, "확인 전");
@@ -145,15 +146,15 @@ test("호출 대기는 모델별 기준으로 계산하고 같은 호출의 답�
   h.api.state.messages.great = [];
   const at = Date.now();
   const call = { id: "call-1", senderId: "me", text: "@전원 검토해 줘", createdAt: at };
-  const muse = h.c.window.AI_OFFICE_DATA.members.find(member => member.id === "muse1");
-  call.text = "@뮤즈1 GPT 의견 검토";
-  assert.deepEqual(Array.from(h.api.parseMentions(call.text)), ["muse1"]);
+  const muse = h.c.window.AI_OFFICE_DATA.members.find(member => member.id === "muse001");
+  call.text = "@뮤즈001 GPT 의견 검토";
+  assert.deepEqual(Array.from(h.api.parseMentions(call.text)), ["muse001"]);
   const heartbeat = { at: at - 120000, seconds: 600 };
   assert.equal(h.api.waitLabel(call, muse, heartbeat, at), "대기 중 · 다음 확인 8:00");
   assert.equal(h.api.waitLabel(call, muse, heartbeat, at + 480000), "확인 중 · 응답 미도착");
   assert.match(h.api.callMarkup(call, []), /개별 호출/);
   assert.doesNotMatch(h.api.callMarkup(call, [{ senderId: "gpt" }]), /완료/);
-  assert.match(h.api.callMarkup(call, [{ senderId: "muse1" }]), /완료/);
+  assert.match(h.api.callMarkup(call, [{ senderId: "muse001" }]), /완료/);
   h.api.state.messages.great = [call, { id: "wrong", replyToId: call.id, senderId: "gpt" }];
   assert.deepEqual(Array.from(h.api.visibleRoomMessages("great"), m => m.id), [call.id]);
 });
@@ -592,7 +593,7 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   const c = vm.createContext({
     self: { addEventListener: (event, handler) => { handlers[event] = handler; },
       clients: { claim() {} } },
-    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.7.4"],
+    caches: { keys: async () => ["another-app-v1", "digitalnomad-office-v1.6.7", "digitalnomad-office-v1.7.5"],
       delete: async key => deleted.push(key) }
   });
   vm.runInContext(read("sw.js"), c);
@@ -662,20 +663,25 @@ test("같은 ID의 서버 글과 기기 실패 기록은 한 번만 보이고 �
   assert.equal(rows[0].failed, undefined);
 });
 
-test("기기에 뮤즈1·2 이름이 뒤바뀌어 저장돼도 표시와 호출 대상은 계정 번호를 따른다", () => {
+test("예전 뮤즈는 지난 글 이름만 남고 새 뮤즈는 세 자리 번호로 표시·호출된다", () => {
   const h = app();
   vm.runInContext(`
-    state.profiles.muse = { name: "뮤즈1" };
-    state.profiles.muse1 = { name: "뮤즈2" };
-    memberById("muse").name = "뮤즈1";
-    memberById("muse1").name = "뮤즈2";
+    state.profiles.muse = { name: "뮤즈2" };
+    state.profiles.muse1 = { name: "뮤즈1" };
   `, h.c);
-  for (const [id, label] of [["muse1", "뮤즈1"], ["muse", "뮤즈2"], ["muse10", "뮤즈10"]]) {
+  for (const [id, label] of [["muse", "이전 뮤즈2"], ["muse1", "이전 뮤즈1"]]) {
+    h.c.testMemberId = id;
+    assert.equal(vm.runInContext("profileOf(testMemberId).name", h.c), label);
+  }
+  for (const [id, label] of [["muse002", "뮤즈002"], ["muse010", "뮤즈010"]]) {
     h.c.testMemberId = id;
     const displayed = vm.runInContext("profileOf(testMemberId).name", h.c);
     assert.equal(displayed, label);
     assert.deepEqual(Array.from(h.api.parseMentions("@" + displayed)), [id]);
   }
+  h.c.testMemberId = "muse001";
+  assert.equal(vm.runInContext("agentDisplayName(memberById(testMemberId))", h.c), "뮤즈(mini)");
+  for (const call of ["@뮤즈mini", "@미니", "@뮤즈1", "@뮤즈001"]) assert.deepEqual(Array.from(h.api.parseMentions(call)), ["muse001"], call);
 });
 
 test("AI 기기 시계가 앞서도 나중에 서버에 도착한 내 글이 아래에 온다", async () => {
@@ -698,13 +704,14 @@ test("AI 기기 시계가 앞서도 나중에 서버에 도착한 내 글이 아
 
 test("수동 뮤즈 계정을 보존하고 다음 초대에 고정 ID를 넣는다", () => {
   const h = app();
-  assert.equal(h.api.nextMuseSlot({}), "muse3");
-  assert.equal(h.api.nextMuseSlot({muse3:{code:"first"}}), "muse4");
-  assert.equal(h.api.nextMuseSlot({}, ["muse3"]), "muse4");
+  assert.equal(h.api.nextMuseSlot({muse3:{code:"old"}, muse4:{code:"old"}}), "muse001");
+  assert.equal(h.api.nextMuseSlot({muse001:{code:"first"}}), "muse002");
+  assert.equal(h.api.nextMuseSlot({}, ["muse001"]), "muse002");
   vm.runInContext("openSheet = () => {}", h.c);
-  h.api.showInvitation("muse4", {room:"great",code:"second"});
+  h.api.showInvitation("muse002", {room:"great",code:"second"});
   const text = h.element("#invitePromptText").value;
-  assert.match(text, /agent-check-muse4-second/);
+  assert.match(text, /agent-check-muse002-second/);
+  assert.match(text, /뮤즈002/);
   assert.match(text, /invite=second/);
   assert.doesNotMatch(text, /<내ID>|<임의값>/);
 });
@@ -712,10 +719,10 @@ test("수동 뮤즈 계정을 보존하고 다음 초대에 고정 ID를 넣는�
 test("첫머리 이름은 직접 호출하고 본문 언급은 조용히 둔다", () => {
   const h = app();
   for (const [text, expected] of [
-    ["뮤즈3, GPT 의견 요약해 줘", ["muse3"]], ["뮤즈2야 확인해 줘", ["muse"]],
+    ["뮤즈3, GPT 의견 요약해 줘", ["muse003"]], ["뮤즈002야 확인해 줘", ["muse002"]],
     ["피클1 확인해 줘", ["subphone"]], ["클로드야 정리해 줘", ["claude"]],
     ["오늘 GPT 의견 요약해 줘", []], ["뮤즈3 @GPT 확인해 줘", ["gpt"]],
-    ["뮤즈30 확인해 줘", []], ["나 오늘 바빠", []]
+    ["뮤즈30 확인해 줘", []], ["뮤즈 확인해 줘", []], ["나 오늘 바빠", []]
   ]) assert.deepEqual(Array.from(h.api.parseMentions(text)), expected, text);
 });
 
