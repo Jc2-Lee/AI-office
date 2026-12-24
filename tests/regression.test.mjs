@@ -30,7 +30,7 @@ function app() {
   vm.runInContext(read("app.js") + `
     globalThis.api = { state, KEYS, store, initMessages, subscribeRoom, sendMessage,
       subscribeOffice, subscribePresence, teardownFirebase, parseConfigText,
-      maybeAiReply, switchRoom, renderDashboard, renderCalendar, renderLimits,
+      switchRoom, renderDashboard, renderCalendar, renderLimits,
       saveDraft, addComposerText, messagesForRoom, recoverFailedMessage,
       renderMessages, changeRoomHistory, waitLabel, callMarkup, renderCallWaits, retryFailedMessage, parseMentions,
       discoverAgents, applyAgentDirectory, mentionName, nextMuseSlot, showInvitation, agentSetupPrompt, updateAgentSetup, agentStatus, visibleRoomMessages,
@@ -422,40 +422,6 @@ test("연결 해제는 모든 구독과 타이머를 정리하고 로컬 기록�
   assert.equal(h.api.state.fb.db, null);
 });
 
-test("전송 완료 전 방을 바꿔도 AI 요청과 답변은 원래 방에 남는다", async () => {
-  const h = app();
-  const { fs, writes } = firestore(h);
-  const pending = deferred();
-  fs.setDoc = async (path, payload) => {
-    writes.push({ path, payload });
-    if (writes.length === 1) await pending.promise;
-    return { id: `saved-${writes.length}` };
-  };
-  h.api.state.worker.url = "https://worker.example";
-  let request;
-  const answered = deferred();
-  h.c.fetch = async (_url, options) => {
-    request = JSON.parse(options.body);
-    return { ok: true, json: async () => ({ replies: [{ senderId: "gpt", text: "답변" }] }) };
-  };
-  const originalAdd = fs.setDoc;
-  fs.setDoc = async (...args) => {
-    const result = await originalAdd(...args);
-    if (writes.length === 2) answered.resolve();
-    return result;
-  };
-  h.element("#composerInput").value = "@GPT 정리해 줘";
-  const send = h.api.sendMessage();
-  h.api.state.room = "command";
-  pending.resolve();
-  await send;
-  await answered.promise;
-  assert.equal(request.roomName, "대회의실");
-  assert.equal(writes.length, 2);
-  assert.ok(writes.every(w => w.path.startsWith("rooms/great/messages/")));
-  assert.equal(writes[1].payload.replyToId, writes[0].path.split("/").pop());
-});
-
 test("전송 실패 후 방을 바꿔도 임시 기록은 원래 방에 저장된다", async () => {
   const h = app();
   const { fs, listeners } = firestore(h);
@@ -516,46 +482,6 @@ test("Enter 연타는 전송 중인 메시지의 중복 요청을 만들지 않�
   await first;
 });
 
-test("같은 AI의 동시 요청 중 하나가 끝나도 작성 표시를 유지한다", async () => {
-  const h = app();
-  h.api.state.worker.url = "https://worker.example";
-  const requests = [deferred(), deferred()];
-  let i = 0;
-  h.c.fetch = () => requests[i++].promise;
-  const msg = { id: "request", senderId: "me", text: "@GPT 안녕" };
-  const a = h.api.maybeAiReply(msg);
-  const b = h.api.maybeAiReply(msg);
-  const response = () => ({ ok: true, json: async () => ({ replies: [] }) });
-  requests[0].resolve(response());
-  await a;
-  assert.deepEqual(Array.from(h.api.state.aiPendingNames), ["GPT"]);
-  requests[1].resolve(response());
-  await b;
-  assert.equal(h.api.state.aiPendingNames.length, 0);
-});
-
-test("전원 호출은 두 AI 요청을 동시에 시작하고 먼저 받은 답변을 표시한다", async () => {
-  const h = app();
-  h.api.state.worker.url = "https://worker.example";
-  const slow = deferred();
-  const requests = [];
-  h.c.fetch = async (_url, { body }) => {
-    const { target } = JSON.parse(body);
-    requests.push(target);
-    if (target === "claude") return slow.promise;
-    return Response.json({ replies: [{ senderId: "gpt", text: "먼저 도착한 답변" }] });
-  };
-  const replies = h.api.maybeAiReply({ id: "all", senderId: "me", text: "@all 확인해 줘" });
-  assert.deepEqual(requests, ["gpt", "claude"]);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.ok(h.api.state.messages.great.some(m => m.text === "먼저 도착한 답변"));
-  assert.deepEqual(Array.from(h.api.state.aiPendingNames), ["Claude"]);
-  slow.resolve(Response.json({ replies: [{ senderId: "claude", text: "나중에 도착한 답변" }] }));
-  await replies;
-  assert.ok(h.api.state.messages.great.some(m => m.text === "나중에 도착한 답변"));
-  assert.equal(h.api.state.aiPendingNames.length, 0);
-});
-
 test("Firebase 설정의 URL은 주석으로 지워지지 않는다", () => {
   const h = app();
   const config = h.api.parseConfigText(`{
@@ -603,54 +529,6 @@ test("PWA 업데이트는 같은 도메인의 다른 앱 캐시를 삭제하지 
   assert.deepEqual(deleted, ["digitalnomad-office-v1.6.7"]);
 });
 
-const workerContext = vm.createContext({ Response, URL, AbortController, setTimeout, clearTimeout });
-vm.runInContext(read("cloudflare-worker.js").replace("export default", "globalThis.worker ="), workerContext);
-const worker = workerContext.worker;
-
-test("잘못된 Worker 입력은 외부 AI 호출 전에 400으로 거부한다", async () => {
-  workerContext.fetch = () => { throw new Error("외부 API를 호출하면 안 됩니다"); };
-  for (const body of [null, [], { target: "typo", userText: "@all 안녕" }, { userText: { text: "안녕" } }]) {
-    const response = await worker.fetch(new Request("https://worker.example/chat", {
-      method: "POST", body: JSON.stringify(body)
-    }), { OPENAI_API_KEY: "mock", ANTHROPIC_API_KEY: "mock" });
-    assert.equal(response.status, 400);
-  }
-});
-
-test("로컬 호스트여도 허용되지 않은 프로토콜의 Origin은 거부한다", async () => {
-  const response = await worker.fetch(new Request("https://worker.example/health", {
-    headers: { Origin: "ftp://localhost" }
-  }), {});
-  assert.equal(response.status, 403);
-});
-
-test("뮤즈 단독 호출에는 자동응답 설정과 Worker 모두 침묵한다", async () => {
-  const h = app();
-  h.api.state.worker = { url: "https://worker.example", auto: true };
-  let attempts = 0;
-  h.c.fetch = workerContext.fetch = async () => { attempts++; throw Error("unexpected"); };
-  for (const text of ["@뮤즈1 GPT와 Claude 의견을 검토", "일반 대화"]) {
-    await h.api.maybeAiReply({ senderId: "me", text });
-    const response = await worker.fetch(new Request("https://worker.example/chat", {
-      method: "POST", body: JSON.stringify({ target: "both", userText: text })
-    }), {});
-    assert.deepEqual((await response.json()).replies, []);
-  }
-  assert.equal(attempts, 0);
-});
-
-test("두 AI 중 하나가 실패해도 성공한 답변을 반환한다", async () => {
-  workerContext.fetch = async url => url.includes("openai.com")
-    ? Response.json({ choices: [{ message: { content: "GPT 답변" } }] })
-    : Response.json({ error: { message: "모의 한도 초과" } }, { status: 429 });
-  const response = await worker.fetch(new Request("https://worker.example/chat", {
-    method: "POST", body: JSON.stringify({ target: "both", userText: "@all 안녕" })
-  }), { OPENAI_API_KEY: "mock", ANTHROPIC_API_KEY: "mock" });
-  const data = await response.json();
-  assert.equal(response.status, 200);
-  assert.equal(data.replies[0].senderId, "gpt");
-  assert.equal(data.errors[0].target, "claude");
-});
 
 test("같은 ID의 서버 글과 기기 실패 기록은 한 번만 보이고 다른 ID의 같은 본문은 보존한다", () => {
   const h = app();

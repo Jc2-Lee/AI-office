@@ -6,7 +6,6 @@ const ASSETS = [
   "./styles.css?v=1.7.5",
   "./app.js?v=1.7.5",
   "./data.js?v=1.7.5",
-  "./firebase-config.js?v=1.7.5",
   "./manifest.json",
   "./assets/fonts/Pretendard-Regular.woff",
   "./assets/fonts/Pretendard-SemiBold.woff",
