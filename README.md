@@ -35,7 +35,6 @@ ai-office/
 ├─ styles.css            디자인 시스템 (라이트/다크, 모바일 390px 기준)
 ├─ app.js                화면 렌더링 · 로컬 저장 · Firebase 실시간 연동
 ├─ data.js               멤버·방·대시보드·캘린더·한도·메모 기본 데이터
-├─ firebase-config.js    Firebase 웹 설정 (현재 jaechans-ai-office 연결됨)
 ├─ firebase-config.json  같은 설정의 JSON 사본
 ├─ manifest.json         PWA 매니페스트
 ├─ sw.js                 서비스 워커 (앱 셸 캐시)
